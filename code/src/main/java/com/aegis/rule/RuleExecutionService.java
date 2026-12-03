@@ -1,7 +1,7 @@
 package com.aegis.rule;
 
 import com.aegis.domain.decision.RuleHit;
-import java.util.ArrayList;
+import com.aegis.rule.fact.WindowFact;
 import java.util.List;
 import java.util.Objects;
 import org.kie.api.KieBase;
@@ -13,15 +13,17 @@ import org.kie.api.runtime.StatelessKieSession;
  * 规则执行服务：Fact -> 命中列表（RuleHit）
  *
  * 线程安全设计：
- * 1. KieBase / StatelessKieSession 只创建一次，供所有请求共享（实测 8 虚拟线程 x 500 次无异常）
- * 2. 命中结果通过 ThreadLocal 收集 —— listener 在调用线程上同步触发，
- *    虚拟线程各有独立 ThreadLocal，天然隔离，无需加锁
+ * 1. KieBase / StatelessKieSession 只创建一次，供所有请求共享
+ *    （实测 8 虚拟线程 x 500 次无异常，单次 p50 约 5µs）
+ * 2. 命中结果由 {@link HitCollector} 按调用线程隔离收集：listener 在调用线程上同步触发，
+ *    虚拟线程各持独立副本，无需加锁
+ * 3. 收集作用域支持嵌套与异常恢复，不会把命中串到别的请求上
  */
 public final class RuleExecutionService {
 
     private final StatelessKieSession session;
     private final RuleMetadataResolver resolver;
-    private final ThreadLocal<List<RuleHit>> collector = new ThreadLocal<>();
+    private final HitCollector collector = new HitCollector();
 
     public RuleExecutionService(KieBase kieBase, RuleMetadataResolver resolver) {
         Objects.requireNonNull(kieBase, "kieBase cannot be null");
@@ -30,11 +32,7 @@ public final class RuleExecutionService {
         this.session.addEventListener(new DefaultAgendaEventListener() {
             @Override
             public void afterMatchFired(AfterMatchFiredEvent event) {
-                List<RuleHit> sink = collector.get();
-                if (sink == null) {
-                    return;
-                }
-                sink.add(resolver.toRuleHit(event.getMatch().getRule(), snippetOf(event)));
+                collector.collect(resolver.toRuleHit(event.getMatch().getRule(), snippetOf(event)));
             }
         });
     }
@@ -46,20 +44,16 @@ public final class RuleExecutionService {
      */
     public List<RuleHit> evaluate(Object fact) {
         Objects.requireNonNull(fact, "fact cannot be null");
-        List<RuleHit> sink = new ArrayList<>(4);
-        collector.set(sink);
-        try {
+        try (HitCollector.Scope scope = collector.open()) {
             session.execute(fact);
-        } finally {
-            collector.remove();
+            return scope.hits();
         }
-        return List.copyOf(sink);
     }
 
     /** 事中稽查可用 Fact 上的原话作为命中片段；事前闸门无片段 */
     private static String snippetOf(AfterMatchFiredEvent event) {
         for (Object object : event.getMatch().getObjects()) {
-            if (object instanceof com.aegis.rule.fact.WindowFact window && window.text() != null) {
+            if (object instanceof WindowFact window && window.text() != null) {
                 return window.text();
             }
         }

@@ -50,17 +50,43 @@ public final class DrlRuleBaseFactory {
         }
         Map<String, byte[]> drls = new LinkedHashMap<>();
         for (Resource resource : resources) {
-            String filename = resource.getFilename();
-            if (filename == null) {
-                throw new IllegalStateException("DRL resource has no filename: " + resource);
+            String key = relativeKey(resource);
+            if (drls.containsKey(key)) {
+                throw new IllegalStateException("Duplicate DRL resource key '" + key
+                        + "' resolved from " + resource + " — 不同子目录下的同名 DRL 不允许，请重命名");
             }
             try (InputStream in = resource.getInputStream()) {
-                drls.put(filename, in.readAllBytes());
+                drls.put(key, in.readAllBytes());
             } catch (IOException e) {
                 throw new UncheckedIOException("Failed to read DRL resource: " + resource, e);
             }
         }
         return build(drls);
+    }
+
+    /**
+     * 以 rules/ 下的相对路径作为 KieFileSystem 内的 key，避免不同子目录的同名文件互相覆盖
+     * （如 rules/precheck.drl 与 rules/v2/precheck.drl 应分别为 precheck.drl、v2/precheck.drl）
+     */
+    private static String relativeKey(Resource resource) {
+        String url = "";
+        try {
+            url = resource.getURL().toString().replace('\\', '/');
+        } catch (IOException e) {
+            // 退化为 filename，下方仍会用 filename 作为 key
+        }
+        int index = url.indexOf("/rules/");
+        if (index >= 0) {
+            String relative = url.substring(index + "/rules/".length());
+            if (!relative.isBlank()) {
+                return relative;
+            }
+        }
+        String filename = resource.getFilename();
+        if (filename == null || filename.isBlank()) {
+            throw new IllegalStateException("DRL resource has no filename: " + resource);
+        }
+        return filename;
     }
 
     /**

@@ -4,9 +4,11 @@ import com.aegis.domain.decision.Action;
 import com.aegis.domain.decision.RuleHit;
 import com.aegis.domain.decision.Severity;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import org.kie.api.KieBase;
 import org.kie.api.definition.rule.Rule;
 
@@ -46,16 +48,15 @@ public final class RuleMetadataResolver {
      * 启动期全量校验：任何一条规则元数据不合法都视为部署错误
      */
     public void validateAll(KieBase kieBase) {
-        List<String> seen = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
         int ruleCount = 0;
         for (var pkg : kieBase.getKiePackages()) {
             for (Rule rule : pkg.getRules()) {
                 RuleHit hit = toRuleHit(rule, null);
-                if (seen.contains(hit.ruleId())) {
+                if (!seen.add(hit.ruleId())) {
                     throw new IllegalStateException("Duplicate ruleId '" + hit.ruleId()
                             + "' found in DRL packages (rule: " + rule.getName() + ")");
                 }
-                seen.add(hit.ruleId());
                 ruleCount++;
             }
         }
