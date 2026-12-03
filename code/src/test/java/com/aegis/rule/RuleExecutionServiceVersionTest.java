@@ -89,6 +89,19 @@ class RuleExecutionServiceVersionTest {
     }
 
     @Test
+    void warmUpCoversAllVersionsWithoutHits() {
+        RuleBaseCatalog catalog = new RuleBaseCatalog("v1", kieBase(21, "aegis.rules.warm1"));
+        catalog.register("v2", kieBase(20, "aegis.rules.warm2"));
+        RuleExecutionService service = new RuleExecutionService(catalog, new RuleMetadataResolver());
+
+        // 预热不应抛异常，且预热输入不命中任何规则
+        service.warmUp();
+
+        assertTrue(service.evaluate("v1", fact(12)).isEmpty());
+        assertTrue(service.evaluate("v2", fact(12)).isEmpty());
+    }
+
+    @Test
     void repeatedEvaluationsAreConsistent() {
         RuleBaseCatalog catalog = new RuleBaseCatalog("v2", kieBase(20, "aegis.rules.repeat"));
         RuleExecutionService service = new RuleExecutionService(catalog, new RuleMetadataResolver());

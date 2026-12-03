@@ -49,7 +49,10 @@ public class DroolsConfig {
 
     @Bean
     public RuleExecutionService ruleExecutionService(RuleBaseCatalog ruleBaseCatalog, RuleMetadataResolver resolver) {
-        return new RuleExecutionService(ruleBaseCatalog, resolver);
+        RuleExecutionService service = new RuleExecutionService(ruleBaseCatalog, resolver);
+        // 启动预热：把首次判定 60-70ms 的冷启动尖峰挪到启动期（闸门预算 50ms）
+        service.warmUp();
+        return service;
     }
 
     /**

@@ -28,6 +28,13 @@ management:
     redis:
       enabled: false
 
+aegis:
+  ledger:
+    enabled: true
+  outbox:
+    # 测试里不启后台轮询，需要时直接调用 OutboxDispatcher#dispatchPending
+    scheduling-enabled: false
+
 logging:
   level:
     root: WARN

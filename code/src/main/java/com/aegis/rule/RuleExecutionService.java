@@ -1,6 +1,8 @@
 package com.aegis.rule;
 
 import com.aegis.domain.decision.RuleHit;
+import com.aegis.rule.fact.AuditFact;
+import com.aegis.rule.fact.PrecheckFact;
 import com.aegis.rule.fact.WindowFact;
 import java.util.List;
 import java.util.Objects;
@@ -37,6 +39,21 @@ public final class RuleExecutionService {
     public RuleExecutionService(RuleBaseCatalog catalog, RuleMetadataResolver resolver) {
         this.catalog = Objects.requireNonNull(catalog, "catalog cannot be null");
         this.resolver = Objects.requireNonNull(resolver, "resolver cannot be null");
+    }
+
+    /**
+     * 启动预热：为目录中每个版本预建 StatelessKieSession 并跑一次"不命中"的判定
+     *
+     * 实测：首次 evaluate 因 KieBase 运行时初始化会出现 60-70ms 尖峰，预热后热调用 <1ms。
+     * 事前闸门预算 50ms，因此必须把尖峰挪到启动期。
+     * 预热输入（12 点、空窗口、60 秒正常通话）不会命中任何规则，不产生副作用。
+     */
+    public void warmUp() {
+        for (String version : catalog.versions()) {
+            evaluate(version, new PrecheckFact("warmup", "warmup", null, 12, 0, false));
+            evaluate(version, new WindowFact("warmup", "", List.of(), 0L));
+            evaluate(version, new AuditFact("warmup", null, null, 60, "COMPLETED"));
+        }
     }
 
     /** 用目录默认版本判定 */

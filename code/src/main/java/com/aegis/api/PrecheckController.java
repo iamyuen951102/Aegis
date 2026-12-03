@@ -1,7 +1,7 @@
 package com.aegis.api;
 
-import com.aegis.agent.gate.GateAgent;
 import com.aegis.agent.gate.GateDecision;
+import com.aegis.agent.gate.PrecheckService;
 import com.aegis.agent.gate.PrecheckCommand;
 import com.aegis.api.dto.PrecheckRequest;
 import com.aegis.api.dto.PrecheckResponse;
@@ -24,10 +24,10 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "Precheck", description = "事前闸门：外呼前合规判定")
 public class PrecheckController {
 
-    private final GateAgent gateAgent;
+    private final PrecheckService precheckService;
 
-    public PrecheckController(GateAgent gateAgent) {
-        this.gateAgent = gateAgent;
+    public PrecheckController(PrecheckService precheckService) {
+        this.precheckService = precheckService;
     }
 
     @PostMapping("/precheck")
@@ -43,7 +43,7 @@ public class PrecheckController {
                 request.todayCallCount().intValue(),
                 request.inBlacklist(),
                 request.ruleVersion());
-        GateDecision decision = gateAgent.precheck(command);
+        GateDecision decision = precheckService.precheck(command);
         return PrecheckResponse.from(decision);
     }
 }
