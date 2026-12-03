@@ -48,12 +48,14 @@ class RuleBaseCatalogTest {
     }
 
     @Test
-    void unknownVersionFailsFastWithKnownVersions() {
+    void unknownVersionFailsFastWithoutLeakingVersionList() {
         RuleBaseCatalog catalog = new RuleBaseCatalog("1.0", kieBase("aegis.rules.only"));
 
         IllegalStateException e = assertThrows(IllegalStateException.class, () -> catalog.require("9.9"));
         assertTrue(e.getMessage().contains("9.9"));
-        assertTrue(e.getMessage().contains("1.0"));
+        // 不回显已知版本：异常信息会经 API 返回，泄露灰度/预发版本号等于给出探测线索
+        assertFalse(e.getMessage().contains("known versions"));
+        assertFalse(e.getMessage().contains("1.0"));
     }
 
     @Test
