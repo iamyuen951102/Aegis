@@ -59,6 +59,8 @@ class PrecheckRuleContractTest {
     @Test
     void pc001BlocksOutsideAllowedWindow() {
         // 合规口径（已确认）：允许 8:00-20:59，21:00 起禁止
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(0, 0, false))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(1, 0, false))));
         assertEquals(List.of("PC-001"), ids(service.evaluate(fact(7, 0, false))));
         assertEquals(List.of("PC-001"), ids(service.evaluate(fact(21, 0, false))));
         assertEquals(List.of("PC-001"), ids(service.evaluate(fact(22, 0, false))));
