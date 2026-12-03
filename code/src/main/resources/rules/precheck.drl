@@ -10,11 +10,11 @@ import com.aegis.rule.fact.PrecheckFact;
 rule "PC-001 禁呼时段"
   @ruleId("PC-001")
   @severity("BLOCK")
-  @message("当前时间不在允许外呼时段（8:00-21:00）")
+  @message("当前时间不在允许外呼时段（允许 8:00-20:59，21:00 起禁止）")
   @legalBasis("互联网金融逾期债务催收自律公约 第7条")
   @actions("BLOCK")
 when
-  $f: PrecheckFact(localHour < 8 || localHour > 21)
+  $f: PrecheckFact(localHour < 8 || localHour >= 21)
 then
 end
 

@@ -58,17 +58,20 @@ class PrecheckRuleContractTest {
 
     @Test
     void pc001BlocksOutsideAllowedWindow() {
-        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(22, 0, false))));
+        // 合规口径（已确认）：允许 8:00-20:59，21:00 起禁止
         assertEquals(List.of("PC-001"), ids(service.evaluate(fact(7, 0, false))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(21, 0, false))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(22, 0, false))));
         assertEquals(List.of("PC-001"), ids(service.evaluate(fact(23, 0, false))));
     }
 
     @Test
-    void pc001AllowsWindowBoundariesInclusive() {
-        // 8:00 与 21:00 属于允许时段，不命中
+    void pc001AllowsWindowUpTo2059() {
+        // 8 点起放行；20 点仍放行；21 点整点即拦截
         assertTrue(service.evaluate(fact(8, 0, false)).isEmpty());
-        assertTrue(service.evaluate(fact(21, 0, false)).isEmpty());
         assertTrue(service.evaluate(fact(12, 0, false)).isEmpty());
+        assertTrue(service.evaluate(fact(20, 0, false)).isEmpty());
+        assertFalse(service.evaluate(fact(21, 0, false)).isEmpty());
     }
 
     @Test
@@ -98,7 +101,7 @@ class PrecheckRuleContractTest {
         assertEquals("PC-001", hit.ruleId());
         assertEquals(Severity.BLOCK, hit.severity());
         assertEquals(List.of(Action.BLOCK), hit.actions());
-        assertTrue(hit.message().contains("8:00-21:00"));
+        assertTrue(hit.message().contains("8:00-20:59"));
         assertTrue(hit.legalBasis().contains("自律公约"));
     }
 
