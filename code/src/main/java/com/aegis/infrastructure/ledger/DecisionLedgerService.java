@@ -21,9 +21,12 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.List;
 import java.util.Map;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 决策留痕服务（技术方案 §4.2）
@@ -32,6 +35,10 @@ import org.springframework.transaction.annotation.Transactional;
  * 因此不存在"判定已返回给调用方、但留痕丢失"的中间态；下游消费由 Outbox 轮询保证最终一致。
  *
  * 幂等：以 decisionId（ULID）为主键，重复 append 直接返回，不重复写 Outbox。
+ * 并发下的双重保护：先查 existsById（快路径），仍可能两个线程同时判 false，
+ * 此时主键冲突由 catch DataIntegrityViolationException 兜底 —— 冲突说明另一个事务
+ * 已经写成功，本调用直接幂等返回。写入在独立事务（REQUIRES_NEW）中执行，
+ * 冲突回滚不会污染调用方事务。
  */
 @Service
 public class DecisionLedgerService {
@@ -40,14 +47,18 @@ public class DecisionLedgerService {
     private final DecisionOutboxRepository outboxRepository;
     private final ObjectMapper json;
     private final ObjectMapper canonicalJson;
+    private final TransactionTemplate writeTransaction;
 
     public DecisionLedgerService(
             DecisionEventRepository eventRepository,
             DecisionOutboxRepository outboxRepository,
-            ObjectMapper json) {
+            ObjectMapper json,
+            PlatformTransactionManager transactionManager) {
         this.eventRepository = eventRepository;
         this.outboxRepository = outboxRepository;
         this.json = json;
+        this.writeTransaction = new TransactionTemplate(transactionManager);
+        this.writeTransaction.setPropagationBehavior(TransactionTemplate.PROPAGATION_REQUIRES_NEW);
         // 哈希必须稳定：键排序 + 属性排序，避免同一输入因字段顺序不同得到不同 hash
         this.canonicalJson = JsonMapper.builder()
                 .enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
@@ -60,15 +71,27 @@ public class DecisionLedgerService {
      *
      * @return decisionId
      */
-    @Transactional
     public String append(GateDecision decision, LedgerContext context) {
         String decisionId = decision.result().decisionId().value();
         if (eventRepository.existsById(decisionId)) {
             return decisionId;
         }
+        try {
+            writeTransaction.executeWithoutResult(status -> writeDecision(decision, context, decisionId));
+            return decisionId;
+        } catch (DataIntegrityViolationException e) {
+            // 并发重复写入：另一个事务已成功，按幂等处理
+            if (eventRepository.existsById(decisionId)) {
+                return decisionId;
+            }
+            throw e;
+        }
+    }
 
+    private void writeDecision(GateDecision decision, LedgerContext context, String decisionId) {
         String snapshotJson = writeJson(context.snapshot());
-        String hitsJson = writeJson(decision.hits());
+        // 命中片段可能含通话原文（事中稽查），落库前统一脱敏
+        String hitsJson = writeJson(decision.hits().stream().map(DecisionLedgerService::maskSnippet).toList());
         String ruleIds = decision.hits().stream().map(RuleHit::ruleId).distinct()
                 .reduce((a, b) -> a + "," + b).orElse(null);
 
@@ -90,8 +113,22 @@ public class DecisionLedgerService {
 
         outboxRepository.save(new DecisionOutboxEntity(
                 decisionId, outboxPayload(decision, context), Instant.now()));
+    }
 
-        return decisionId;
+    /**
+     * 命中片段脱敏：超过 12 个字符即截断为"前 8 + … + 后 8"
+     *
+     * 阈值取 12 是为了保证"任何足够长、可能含客户信息的原话"都不会被完整入库；
+     * 短片段（如纯关键词）保留原样，否则审计时无法判断命中上下文。
+     */
+    private static RuleHit maskSnippet(RuleHit hit) {
+        String snippet = hit.snippet();
+        if (snippet == null || snippet.length() <= 12) {
+            return hit;
+        }
+        String masked = snippet.substring(0, 8) + "…" + snippet.substring(snippet.length() - 8);
+        return new RuleHit(hit.ruleId(), hit.severity(), hit.message(), hit.legalBasis(),
+                hit.actions(), masked);
     }
 
     private String outboxPayload(GateDecision decision, LedgerContext context) {

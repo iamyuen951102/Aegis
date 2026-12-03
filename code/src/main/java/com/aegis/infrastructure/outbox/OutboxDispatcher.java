@@ -16,12 +16,18 @@ import org.springframework.stereotype.Component;
  * Outbox 调度器：轮询 NEW 记录并投递，失败按指数退避重试
  *
  * 语义：至少一次（at-least-once）。下游需按 decisionId 幂等消费。
+ * 逐条独立提交（不包整个批次事务）：某条投递成功但状态保存失败时，下轮会重投，
+ * 这是 at-least-once 的固有代价，优于"整批回滚导致已发消息状态全丢"。
+ * 时间统一用 Instant（UTC 绝对时间），与 JVM/DB 时区无关。
  * 失败超过 maxRetries 转 FAILED 并停止自动重试，等人工介入（避免毒消息打满 CPU）。
  */
 @Component
 public class OutboxDispatcher {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxDispatcher.class);
+
+    /** 退避上限：2^6 = 64 秒 */
+    private static final int MAX_BACKOFF_SHIFT = 6;
 
     private final DecisionOutboxRepository repository;
     private final OutboxPublisher publisher;
@@ -83,7 +89,7 @@ public class OutboxDispatcher {
 
     /** 指数退避：2,4,8,16,32,64 秒封顶 */
     private static Instant nextAttemptAt(int retryCount) {
-        long seconds = 1L << Math.min(retryCount + 1, 6);
+        long seconds = 1L << Math.min(retryCount + 1, MAX_BACKOFF_SHIFT);
         return Instant.now().plusSeconds(seconds);
     }
 }

@@ -8,7 +8,8 @@ package com.aegis.infrastructure.ledger;
  * @param subjectId   主体 ID
  * @param stage       阶段：PRECHECK / GUARD / AUDIT
  * @param snapshot    脱敏后的输入对象（会被序列化并计算哈希）
- * @param costMs      判定耗时（毫秒）
+ * @param costMs      **规则判定耗时**（毫秒，不含本次留痕落库；落库自身耗时无法写进自己的行，
+ *                     API 侧总延迟请看 Micrometer HTTP 指标）
  */
 public record LedgerContext(
         String tenantId,

@@ -80,7 +80,38 @@ class DecisionLedgerServiceTest {
     }
 
     @Test
-    void inputHashIsStableForSameInput() {
+    void snippetIsMaskedBeforePersisting() {
+        String raw = "我手上有五万现金可以借给你周转一下不用还";
+        RuleHit hit = new RuleHit("RT-001", Severity.HIGH, "msg", null,
+                List.of(Action.ALERT), raw);
+        GateDecision decision = new GateDecision(
+                com.aegis.domain.decision.Warn.now(List.of(hit)), List.of(hit), "2.3.0");
+
+        String decisionId = ledgerService.append(decision, context("ag***-1"));
+        String hitsJson = eventRepository.findById(decisionId).orElseThrow().getHitsJson();
+
+        assertFalse(hitsJson.contains(raw), "原文不得入库");
+        assertTrue(hitsJson.contains("…"), "应保留脱敏后的截断形式");
+    }
+
+    @Test
+    void preExistingDecisionIsIdempotent() {
+        GateDecision decision = blockDecision();
+        String decisionId = decision.result().decisionId().value();
+        // 模拟另一个事务已写入决策行（并发场景下本调用应直接返回）
+        eventRepository.save(new DecisionEventEntity(decisionId, "demo", "CASE", "case-1",
+                "2.3.0", "PRECHECK", "BLOCK", "BLOCK", "PC-001", "h", "{}", "[]", 1,
+                java.time.Instant.now()));
+
+        String returned = ledgerService.append(decision, context("ag***-1"));
+
+        assertEquals(decisionId, returned);
+        assertEquals(0, outboxRepository.findByDecisionId(decisionId).size(),
+                "决策已存在时不应重复写 Outbox");
+    }
+
+    @Test
+    void inputHashDependsOnlyOnSnapshot() {
         GateDecision first = blockDecision();
         GateDecision second = blockDecision();
 
