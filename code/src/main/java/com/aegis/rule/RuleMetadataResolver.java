@@ -106,7 +106,9 @@ public final class RuleMetadataResolver {
             }
         }
         if (actions.isEmpty()) {
-            throw new IllegalStateException("Rule '" + rule.getName() + "' has empty @actions metadata");
+            // 带上原始输入：@actions(" , , ") 这类"全空分段"光看结果无法定位
+            throw new IllegalStateException(
+                    "Rule '" + rule.getName() + "' has empty @actions metadata (raw: '" + token + "')");
         }
         return List.copyOf(actions);
     }

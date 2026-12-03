@@ -12,7 +12,7 @@ import java.util.Objects;
  *
  * @param tenantId       租户
  * @param caseId         案件
- * @param agentId        坐席
+ * @param agentId        坐席（系统自动外呼场景可为 null，故不做非空校验）
  * @param localHour      本地小时（0-23）
  * @param todayCallCount 该债务人今日已呼次数
  * @param inBlacklist    是否在禁呼名单

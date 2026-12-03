@@ -66,6 +66,7 @@ aegis:
     rules-path: classpath:rules/
     # DRL 为唯一作者格式；启动时全量编译，失败即启动失败
     drl-location: classpath*:rules/**/*.drl
+    # cache-* 为 P2 预留（多版本 KieBase / 热更新时启用）；当前 KieBase 只在启动时构建一次
     cache-enabled: true
     cache-ttl-minutes: 10
 

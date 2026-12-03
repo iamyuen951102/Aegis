@@ -160,6 +160,13 @@ class PrecheckRuleContractTest {
     }
 
     @Test
+    void unsupportedFactTypeYieldsNoHits() {
+        // 行为约定：传入与规则无关的 Fact 类型 -> 不命中、不抛异常（调用方按空结果处理）
+        assertTrue(service.evaluate("not-a-fact").isEmpty());
+        assertTrue(service.evaluate(java.util.Map.of("localHour", 22)).isEmpty());
+    }
+
+    @Test
     void emptyContextStyleFactStillEvaluates() {
         // 不含任何阻断条件时应完全放行
         assertTrue(service.evaluate(fact(9, 0, false)).isEmpty());
