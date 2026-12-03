@@ -105,6 +105,36 @@ class GateAgentTest {
     }
 
     @Test
+    void mediumHitYieldsPassButKeepsHitsForAudit() {
+        String drl = """
+                package aegis.rules.medium;
+                import com.aegis.rule.fact.PrecheckFact;
+                rule "PC-NOTE"
+                  @ruleId("PC-NOTE")
+                  @severity("MEDIUM")
+                  @message("提示：非阻断风险")
+                  @actions("AUDIT_ONLY")
+                when
+                  $f: PrecheckFact(localHour > 21)
+                then
+                end
+                """;
+        Map<String, String> drls = new LinkedHashMap<>();
+        drls.put("medium.drl", drl);
+        KieBase mediumBase = DrlRuleBaseFactory.fromDrlTexts(drls);
+        RuleBaseCatalog catalog = new RuleBaseCatalog("medium", mediumBase);
+        GateAgent gateAgent = new GateAgent(
+                new RuleExecutionService(catalog, new RuleMetadataResolver()),
+                new TenantGrayRouter(0), "medium", null);
+
+        GateDecision decision = gateAgent.precheck(command(22, null));
+
+        assertInstanceOf(Pass.class, decision.result(), "MEDIUM 不阻断");
+        assertEquals(1, decision.hits().size(), "命中必须随 GateDecision 返回，否则审计丢失");
+        assertEquals("PC-NOTE", decision.hits().get(0).ruleId());
+    }
+
+    @Test
     void resolveVersionFallsBackToActiveWhenNoGrayVersion() {
         GateAgent gateAgent = agent(100, null, defaultCatalog());
 

@@ -85,6 +85,48 @@ class PrecheckApiTest {
     }
 
     @Test
+    void rejectsMissingRequiredNumbers() throws Exception {
+        // 缺 localHour/todayCallCount 必须 400，不能被 Jackson 默认成 0 后放行
+        String body = """
+                {"tenantId":"demo","caseId":"case-1","inBlacklist":false}
+                """;
+
+        mockMvc.perform(post("/api/v1/precheck")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.details.localHour").value("localHour is required"))
+                .andExpect(jsonPath("$.details.todayCallCount").value("todayCallCount is required"));
+    }
+
+    @Test
+    void rejectsMalformedJson() throws Exception {
+        mockMvc.perform(post("/api/v1/precheck")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"tenantId\":\"demo\","))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("MALFORMED_JSON"));
+    }
+
+    @Test
+    void rejectsUnsupportedMediaType() throws Exception {
+        mockMvc.perform(post("/api/v1/precheck")
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("tenantId=demo"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.code").value("UNSUPPORTED_MEDIA_TYPE"));
+    }
+
+    @Test
+    void unknownPathReturns404Not500() throws Exception {
+        mockMvc.perform(post("/api/v1/no-such-endpoint")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+    }
+
+    @Test
     void unknownRuleVersionReturns422() throws Exception {
         String body = """
                 {"tenantId":"demo","caseId":"case-1","localHour":22,

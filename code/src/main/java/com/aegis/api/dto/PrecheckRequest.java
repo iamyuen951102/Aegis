@@ -3,12 +3,18 @@ package com.aegis.api.dto;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 /**
  * POST /api/v1/precheck 请求
  *
- * @param localHour     本地小时（0-23），由调用方按案件时区换算后传入
+ * 注意：{@code localHour} / {@code todayCallCount} 必须用包装类型 + {@code @NotNull}。
+ * 若用原始 int，JSON 缺字段时 Jackson 会默认填 0 并通过 {@code @Min} 校验，
+ * 把"调用方漏传"静默解释成"凌晨 0 点 / 今日 0 次"，在合规判定上是危险的误判。
+ *
+ * @param localHour     本地小时（0-23），由调用方按案件时区换算后传入，必填
+ * @param todayCallCount 该债务人今日已呼次数，必填
  * @param ruleVersion   可选：会话已固化的规则版本；为空时按租户灰度/默认版本选择
  */
 public record PrecheckRequest(
@@ -23,12 +29,14 @@ public record PrecheckRequest(
         @Size(max = 64, message = "agentId too long")
         String agentId,
 
+        @NotNull(message = "localHour is required")
         @Min(value = 0, message = "localHour must be within 0-23")
         @Max(value = 23, message = "localHour must be within 0-23")
-        int localHour,
+        Integer localHour,
 
+        @NotNull(message = "todayCallCount is required")
         @Min(value = 0, message = "todayCallCount cannot be negative")
-        int todayCallCount,
+        Integer todayCallCount,
 
         boolean inBlacklist,
 

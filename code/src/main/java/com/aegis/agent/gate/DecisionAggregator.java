@@ -16,7 +16,10 @@ import java.util.List;
  * - 否则任一 HIGH 命中 -> {@link Warn}（转人工确认后再外呼）
  * - 其余（MEDIUM/LOW 或零命中）-> {@link Pass}
  *
- * 说明：MEDIUM/LOW 命中不改变放行结论，但仍由 {@link GateDecision#hits()} 返回，供留痕与质检使用。
+ * 说明：
+ * 1. MEDIUM/LOW 命中不改变放行结论，但不会丢失——由 {@link GateDecision#hits()} 全量携带，
+ *    API 层照常返回。这是有意取舍：{@code Pass} 只表达"无阻断风险"，不承载证据。
+ * 2. 先筛出 BLOCK/HIGH 再构造结论，保证不会把空集合传给 Block/Warn（二者要求 hits 非空）。
  */
 public final class DecisionAggregator {
 
@@ -27,10 +30,12 @@ public final class DecisionAggregator {
         if (hits == null || hits.isEmpty()) {
             return Pass.now();
         }
-        if (hits.stream().anyMatch(hit -> hit.severity() == Severity.BLOCK)) {
+        boolean hasBlock = hits.stream().anyMatch(hit -> hit.severity() == Severity.BLOCK);
+        if (hasBlock) {
             return Block.now(hits);
         }
-        if (hits.stream().anyMatch(hit -> hit.severity() == Severity.HIGH)) {
+        boolean hasHigh = hits.stream().anyMatch(hit -> hit.severity() == Severity.HIGH);
+        if (hasHigh) {
             return Warn.now(hits);
         }
         return Pass.now();

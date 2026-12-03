@@ -37,8 +37,10 @@ public class PrecheckController {
                 request.tenantId(),
                 request.caseId(),
                 request.agentId(),
-                request.localHour(),
-                request.todayCallCount(),
+                // Request 已 @Valid + @NotNull，此处取值安全；用包装类型是为了
+                // 让"字段缺失"在 400 阶段被拒，而不是被 Jackson 默认成 0
+                request.localHour().intValue(),
+                request.todayCallCount().intValue(),
                 request.inBlacklist(),
                 request.ruleVersion());
         GateDecision decision = gateAgent.precheck(command);

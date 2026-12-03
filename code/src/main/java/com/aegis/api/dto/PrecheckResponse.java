@@ -15,7 +15,8 @@ import java.util.List;
  *
  * 用扁平 DTO 而非直接序列化 sealed DecisionResult：
  * 1. 避免为 Jackson 配置多态类型判别，外部契约稳定
- * 2. 命中列表对所有结论都返回（含 Pass 时的 MEDIUM/LOW 命中），便于留痕
+ * 2. 命中列表对所有结论都返回：Pass 时可能包含 MEDIUM/LOW 命中（仅记录、不阻断），
+ *    因此"Pass"不等于"零命中"，审计必须看 hits 而不能只看 decision
  *
  * @param decision   PASS / BLOCK / WARN / ALLOW_DEGRADED
  * @param decisionId 决策 ID（ULID）

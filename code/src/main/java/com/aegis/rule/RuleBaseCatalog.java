@@ -38,12 +38,18 @@ public final class RuleBaseCatalog {
     }
 
     /** 取指定版本的 KieBase；版本不存在时立即失败并列出已知版本，避免静默回退到默认版本 */
+    /**
+     * 取指定版本的 KieBase；版本不存在时立即失败，绝不静默回退默认版本。
+     *
+     * 异常信息**不回显已知版本列表**：该消息会经 API 原样返回调用方，
+     * 等于把未发布的灰度/预发版本号暴露出去（可被用来探测规则差异）。
+     * 运维需要版本清单时读 {@link #versions()}。
+     */
     public KieBase require(String version) {
         String key = requireVersion(version);
         KieBase kieBase = rulesByVersion.get(key);
         if (kieBase == null) {
-            throw new IllegalStateException(
-                    "Unknown rule version '" + key + "', known versions: " + versions());
+            throw new IllegalStateException("Unknown rule version '" + key + "'");
         }
         return kieBase;
     }
