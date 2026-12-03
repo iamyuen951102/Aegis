@@ -1,0 +1,49 @@
+# ---- Java / Maven ----
+target/
+!.mvn/wrapper/maven-wrapper.jar
+*.class
+*.jar
+!.mvn/wrapper/*.jar
+*.log
+hs_err_pid*
+replay_pid*
+
+# ---- 运行时数据（H2 file DB、导出、快照）----
+data/
+*.mv.db
+*.trace.db
+*.lock.db
+*.h2.db
+
+# ---- 密钥与本地环境 ----
+.env
+.env.*
+*.pem
+*.p12
+*.jks
+application-local.yml
+application-local.yaml
+application-local.properties
+
+# ---- IDE ----
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.project
+.classpath
+.factorypath
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 临时/工具 ----
+tmp/
+.tmp/
+*.tmp
+*.bak
+*.orig

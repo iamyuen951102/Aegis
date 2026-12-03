@@ -1,0 +1,119 @@
+spring:
+  application:
+    name: aegis-platform
+  
+  # 数据源配置
+  datasource:
+    driver-class-name: org.h2.Driver
+    url: jdbc:h2:file:./data/aegis;MODE=MySQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    username: sa
+    password: 
+    
+  # JPA配置
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+        dialect: org.hibernate.dialect.H2Dialect
+  
+  # Redis配置（开发环境可选）
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      password: 
+      timeout: 3000ms
+      lettuce:
+        pool:
+          max-active: 8
+          max-idle: 8
+          min-idle: 0
+  
+  # 虚拟线程配置（JDK 21特性）
+  threads:
+    virtual:
+      enabled: true
+
+# 服务器配置
+server:
+  port: 8080
+  servlet:
+    context-path: /
+  compression:
+    enabled: true
+
+# Actuator监控配置
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+  endpoint:
+    health:
+      show-details: always
+
+# 应用配置
+aegis:
+  # 规则引擎配置
+  rule-engine:
+    rules-path: classpath:rules/
+    cache-enabled: true
+    cache-ttl-minutes: 10
+  
+  # Agent配置
+  agent:
+    gate:
+      enabled: true
+      max-latency-ms: 50
+    guard:
+      enabled: true
+      max-latency-ms: 500
+      window-size: 200
+      window-sentences: 2
+      llm-budget-per-session: 5
+      llm-timeout-seconds: 3
+    advisor:
+      enabled: true
+      llm-timeout-seconds: 3
+  
+  # LLM配置
+  llm:
+    provider: openai  # openai / anthropic / local
+    # 不要把真实密钥或可用的占位密钥写进配置文件。未设置环境变量时为空。
+    # TODO(Day5): 接入 LLM 时在 LlmProperties 中做 fail-fast 校验（为空则拒绝启动）。
+    api-key: ${OPENAI_API_KEY:}
+    model: gpt-4o-mini
+    temperature: 0.7
+    fallback-enabled: true
+  
+  # 缓存配置
+  cache:
+    blacklist:
+      max-size: 10000
+      ttl-minutes: 5
+    rule-package:
+      max-size: 100
+      ttl-minutes: 10
+
+# 日志配置
+logging:
+  level:
+    root: INFO
+    com.aegis: DEBUG
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
+
+# Swagger配置
+springdoc:
+  api-docs:
+    path: /api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
