@@ -1,0 +1,153 @@
+# ============================================================
+# Aegis 合规规则包 - 催收外呼
+# 规则来源：技术方案 v1.0 §4.1.1（PC/RT/QA 三类）
+# 说明：本文件为规则运营的单一事实源，加载时由 YamlRuleParser 完成校验
+# ============================================================
+package:
+  key: collection-compliance
+  version: 2.3.0
+  tenant: demo
+  description: 催收外呼合规规则包 v2.3.0
+
+rules:
+  # ========== 事前闸门规则 ==========
+  - id: PC-001
+    name: 禁呼时段
+    category: TIME_WINDOW
+    severity: BLOCK
+    when:
+      field: callTime.localHour
+      op: notBetween
+      value: [8, 21]
+    message: "当前时间不在允许外呼时段（8:00-21:00）"
+    legalBasis: "互联网金融逾期债务催收自律公约 第7条"
+    actions: [BLOCK]
+
+  - id: PC-002
+    name: 单日频次超限
+    category: FREQUENCY
+    severity: BLOCK
+    when:
+      field: todayCallCount
+      op: gte
+      value: 3
+    message: "该债务人今日外呼已达 3 次上限"
+    legalBasis: "银保监会催收指引"
+    actions: [BLOCK]
+
+  - id: PC-003
+    name: 禁呼名单
+    category: BLACKLIST
+    severity: BLOCK
+    when:
+      field: inBlacklist
+      op: eq
+      value: true
+    message: "该号码在禁呼名单中（投诉/失联/特殊群体）"
+    actions: [BLOCK]
+
+  # ========== 事中稽查规则 ==========
+  - id: RT-001
+    name: 威胁性表述
+    category: PROHIBITED_PHRASE
+    severity: HIGH
+    when:
+      field: window.text
+      op: containsAny
+      value: ["上门", "抓你", "爆通讯录", "找你家人", "让你坐牢", "起诉你"]
+    contextDeny:            # 语境排除，降低误报（Guard Agent 使用）
+      - "客户方陈述"
+      - "复述客户原话"
+      - "客户说"
+    message: "检测到威胁性表述，已强制转人工"
+    legalBasis: "催收行为禁止性规定"
+    actions: [ALERT, FORCE_HANDOFF]
+
+  - id: RT-002
+    name: 冒充公检法
+    category: PROHIBITED_PHRASE
+    severity: HIGH
+    when:
+      all:
+        - field: window.text
+          op: containsAny
+          value: ["公安", "法院", "检察院", "警察"]
+        - field: window.text
+          op: containsAny
+          value: ["我是", "我们是", "这里是"]
+    message: "疑似冒充公检法，已强制转人工"
+    legalBasis: "刑法第279条 冒充国家机关工作人员罪"
+    actions: [ALERT, FORCE_HANDOFF]
+
+  - id: RT-003
+    name: 超权限承诺减免
+    category: PROHIBITED_PHRASE
+    severity: MEDIUM
+    when:
+      field: window.text
+      op: regex
+      value: "(可以|给你|帮你).{0,6}(免|减免|打折|少还|优惠)"
+    message: "疑似超权限承诺减免，请注意话术规范"
+    actions: [ALERT, SUGGEST_SCRIPT]
+    suggestScript: |
+      标准话术：
+      "关于还款优惠政策，需要您提交书面申请和相关材料，
+      由公司风控部门审批后才能确定。我无法在电话中承诺具体金额，
+      请您理解。如有需要，我可以协助您了解申请流程。"
+
+  - id: RT-004
+    name: 侮辱性言语
+    category: PROHIBITED_PHRASE
+    severity: MEDIUM
+    when:
+      field: window.text
+      op: containsAny
+      value: ["废物", "垃圾", "人渣", "骗子", "老赖", "不要脸"]
+    contextDeny:
+      - "客户辱骂"
+      - "客户说"
+    message: "检测到不当言语，请保持专业态度"
+    actions: [ALERT, SUGGEST_SCRIPT]
+    suggestScript: |
+      标准话术：
+      "我理解您现在的困难，我们的目的是帮助您解决问题，
+      请您配合我们的工作。如果有任何疑问，可以随时向我提出。"
+
+  # ========== 事后质检规则 ==========
+  - id: QA-001
+    name: 未表明身份
+    category: PROCESS
+    severity: LOW
+    when:
+      field: transcript.head60s
+      op: notMatches
+      value: "(我是|这里是).{0,15}(公司|委托方|催收|客服)"
+    message: "通话前 60 秒未明确表明身份及委托关系"
+    legalBasis: "催收行为规范 第3条"
+    actions: [AUDIT_ONLY]
+
+  - id: QA-002
+    name: 未核实债务人身份
+    category: PROCESS
+    severity: MEDIUM
+    when:
+      field: transcript.head120s
+      op: notMatches
+      value: "(请问您是|确认一下您是|核实您的身份)"
+    message: "通话前 120 秒未核实债务人身份"
+    actions: [AUDIT_ONLY]
+
+  - id: QA-003
+    name: 通话时长异常短
+    category: PROCESS
+    severity: LOW
+    when:
+      all:
+        - field: duration
+          op: lt
+          value: 30
+        - field: status
+          op: eq
+          value: "COMPLETED"
+    message: "通话时长不足 30 秒即标记完成，可能存在敷衍"
+    actions: [AUDIT_ONLY]
