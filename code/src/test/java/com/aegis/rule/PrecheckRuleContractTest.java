@@ -1,0 +1,180 @@
+package com.aegis.rule;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.aegis.domain.decision.Action;
+import com.aegis.domain.decision.RuleHit;
+import com.aegis.domain.decision.Severity;
+import com.aegis.rule.fact.PrecheckFact;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.kie.api.KieBase;
+
+/**
+ * 事前闸门规则契约测试：DRL（classpath:rules/precheck.drl）+ Drools 执行链路
+ *
+ * 覆盖：命中/不命中两侧、时段边界、多规则同时命中、审计元数据、延迟预算、虚拟线程并发。
+ */
+class PrecheckRuleContractTest {
+
+    private static KieBase kieBase;
+    private static RuleExecutionService service;
+
+    @BeforeAll
+    static void loadDrl() {
+        kieBase = DrlRuleBaseFactory.fromClasspath("classpath*:rules/**/*.drl");
+        new RuleMetadataResolver().validateAll(kieBase);
+        service = new RuleExecutionService(kieBase, new RuleMetadataResolver());
+    }
+
+    private static PrecheckFact fact(int localHour, int todayCallCount, boolean inBlacklist) {
+        return new PrecheckFact("demo", "case-1", "agent-1", localHour, todayCallCount, inBlacklist);
+    }
+
+    private static List<String> ids(List<RuleHit> hits) {
+        return hits.stream().map(RuleHit::ruleId).sorted().toList();
+    }
+
+    @Test
+    void loadsAllPrecheckRulesWithMetadata() {
+        long ruleCount = kieBase.getKiePackages().stream()
+                .flatMap(pkg -> pkg.getRules().stream())
+                .count();
+
+        assertEquals(3, ruleCount);
+        assertEquals(List.of("PC-001", "PC-002", "PC-003"),
+                kieBase.getKiePackages().stream()
+                        .flatMap(pkg -> pkg.getRules().stream())
+                        .map(rule -> String.valueOf(rule.getMetaData().get("ruleId")))
+                        .sorted()
+                        .toList());
+    }
+
+    @Test
+    void pc001BlocksOutsideAllowedWindow() {
+        // 合规口径（已确认）：允许 8:00-20:59，21:00 起禁止
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(0, 0, false))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(1, 0, false))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(7, 0, false))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(21, 0, false))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(22, 0, false))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(23, 0, false))));
+    }
+
+    @Test
+    void pc001AllowsWindowUpTo2059() {
+        // 8 点起放行；20 点仍放行；21 点整点即拦截
+        assertTrue(service.evaluate(fact(8, 0, false)).isEmpty());
+        assertTrue(service.evaluate(fact(12, 0, false)).isEmpty());
+        assertTrue(service.evaluate(fact(20, 0, false)).isEmpty());
+        assertFalse(service.evaluate(fact(21, 0, false)).isEmpty());
+    }
+
+    @Test
+    void pc002BlocksAtThirdCall() {
+        assertEquals(List.of("PC-002"), ids(service.evaluate(fact(12, 3, false))));
+        assertTrue(service.evaluate(fact(12, 2, false)).isEmpty());
+    }
+
+    @Test
+    void pc003BlocksBlacklisted() {
+        assertEquals(List.of("PC-003"), ids(service.evaluate(fact(12, 0, true))));
+        assertTrue(service.evaluate(fact(12, 0, false)).isEmpty());
+    }
+
+    @Test
+    void multipleRulesFireTogether() {
+        List<RuleHit> hits = service.evaluate(fact(23, 5, true));
+
+        assertEquals(List.of("PC-001", "PC-002", "PC-003"), ids(hits));
+        assertTrue(hits.stream().allMatch(hit -> hit.severity() == Severity.BLOCK));
+    }
+
+    @Test
+    void hitCarriesAuditMetadata() {
+        RuleHit hit = service.evaluate(fact(22, 0, false)).get(0);
+
+        assertEquals("PC-001", hit.ruleId());
+        assertEquals(Severity.BLOCK, hit.severity());
+        assertEquals(List.of(Action.BLOCK), hit.actions());
+        assertTrue(hit.message().contains("8:00-20:59"));
+        assertTrue(hit.legalBasis().contains("自律公约"));
+    }
+
+    @Test
+    void ruleWithoutLegalBasisIsAccepted() {
+        RuleHit hit = service.evaluate(fact(12, 0, true)).get(0);
+
+        assertEquals("PC-003", hit.ruleId());
+        assertEquals(null, hit.legalBasis());
+    }
+
+    @Test
+    void singleEvaluationStaysWithinGateLatencyBudget() {
+        // aegis.agent.gate.max-latency-ms = 50
+        PrecheckFact fact = fact(23, 5, true);
+        for (int i = 0; i < 100; i++) {
+            service.evaluate(fact);
+        }
+
+        long worstNanos = 0;
+        for (int i = 0; i < 500; i++) {
+            long start = System.nanoTime();
+            service.evaluate(fact);
+            worstNanos = Math.max(worstNanos, System.nanoTime() - start);
+        }
+
+        assertTrue(worstNanos < 50_000_000L,
+                "worst single evaluation took " + (worstNanos / 1_000_000) + " ms, budget is 50 ms");
+    }
+
+    @Test
+    void sharedSessionIsSafeUnderVirtualThreadConcurrency() throws Exception {
+        int workers = 8;
+        int perWorker = 250;
+        List<String> failures = java.util.Collections.synchronizedList(new ArrayList<>());
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int w = 0; w < workers; w++) {
+                futures.add(pool.submit(() -> {
+                    for (int i = 0; i < perWorker; i++) {
+                        try {
+                            List<String> hitIds = ids(service.evaluate(fact(23, 5, true)));
+                            if (!hitIds.equals(List.of("PC-001", "PC-002", "PC-003"))) {
+                                failures.add("unexpected hits: " + hitIds);
+                            }
+                        } catch (RuntimeException e) {
+                            failures.add(e.getClass().getSimpleName() + ": " + e.getMessage());
+                        }
+                    }
+                }));
+            }
+            for (Future<?> future : futures) {
+                future.get();
+            }
+        }
+
+        assertTrue(failures.isEmpty(), "concurrent evaluation failures: " + failures.subList(0, Math.min(3, failures.size())));
+    }
+
+    @Test
+    void unsupportedFactTypeYieldsNoHits() {
+        // 行为约定：传入与规则无关的 Fact 类型 -> 不命中、不抛异常（调用方按空结果处理）
+        assertTrue(service.evaluate("not-a-fact").isEmpty());
+        assertTrue(service.evaluate(java.util.Map.of("localHour", 22)).isEmpty());
+    }
+
+    @Test
+    void emptyContextStyleFactStillEvaluates() {
+        // 不含任何阻断条件时应完全放行
+        assertTrue(service.evaluate(fact(9, 0, false)).isEmpty());
+        assertFalse(service.evaluate(fact(9, 0, false)).stream().findAny().isPresent());
+    }
+}

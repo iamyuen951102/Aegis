@@ -1,14 +1,14 @@
 spring:
   application:
     name: aegis-platform
-  
+
   # 数据源配置
   datasource:
     driver-class-name: org.h2.Driver
     url: jdbc:h2:file:./data/aegis;MODE=MySQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
     username: sa
-    password: 
-    
+    password:
+
   # JPA配置
   jpa:
     hibernate:
@@ -18,20 +18,20 @@ spring:
       hibernate:
         format_sql: true
         dialect: org.hibernate.dialect.H2Dialect
-  
+
   # Redis配置（开发环境可选）
   data:
     redis:
       host: localhost
       port: 6379
-      password: 
+      password:
       timeout: 3000ms
       lettuce:
         pool:
           max-active: 8
           max-idle: 8
           min-idle: 0
-  
+
   # 虚拟线程配置（JDK 21特性）
   threads:
     virtual:
@@ -64,9 +64,12 @@ aegis:
   # 规则引擎配置
   rule-engine:
     rules-path: classpath:rules/
+    # DRL 为唯一作者格式；启动时全量编译，失败即启动失败
+    drl-location: classpath*:rules/**/*.drl
+    # cache-* 为 P2 预留（多版本 KieBase / 热更新时启用）；当前 KieBase 只在启动时构建一次
     cache-enabled: true
     cache-ttl-minutes: 10
-  
+
   # Agent配置
   agent:
     gate:
@@ -82,7 +85,7 @@ aegis:
     advisor:
       enabled: true
       llm-timeout-seconds: 3
-  
+
   # LLM配置
   llm:
     provider: openai  # openai / anthropic / local
@@ -92,7 +95,7 @@ aegis:
     model: gpt-4o-mini
     temperature: 0.7
     fallback-enabled: true
-  
+
   # 缓存配置
   cache:
     blacklist:
