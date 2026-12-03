@@ -10,12 +10,14 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 事前闸门接口集成测试（真实 Spring 上下文 + 真实 Drools 规则）
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@Transactional  // 让接口产生的 decision/outbox 行随测试回滚，避免污染其他用例的计数断言
 class PrecheckApiTest {
 
     private static final String BLOCK_BODY = """

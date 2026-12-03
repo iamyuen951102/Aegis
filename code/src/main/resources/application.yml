@@ -74,6 +74,18 @@ aegis:
     cache-enabled: true
     cache-ttl-minutes: 10
 
+  # 决策留痕（技术方案 §4.2）
+  ledger:
+    enabled: true
+
+  # Transactional Outbox：判定结果 -> 下游事件的最终一致投递
+  outbox:
+    scheduling-enabled: true
+    poll-interval-ms: 5000
+    batch-size: 50
+    max-retries: 5
+    publisher: logging   # 预留 kafka/rocketmq 实现切换点
+
   # Agent配置
   agent:
     gate:
