@@ -132,11 +132,8 @@
             <version>${drools.version}</version>
         </dependency>
 
-        <!-- ========== YAML Processing ========== -->
-        <dependency>
-            <groupId>com.fasterxml.jackson.dataformat</groupId>
-            <artifactId>jackson-dataformat-yaml</artifactId>
-        </dependency>
+        <!-- 注：jackson-dataformat-yaml 已随自研 YAML 规则引擎在 P2 移除。
+             规则唯一作者格式为 DRL；应用配置由 Spring Boot 自身 YAML 支持解析。 -->
 
         <!-- ========== Testing ========== -->
         <dependency>

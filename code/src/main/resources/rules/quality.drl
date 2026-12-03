@@ -1,0 +1,45 @@
+// ============================================================
+// Aegis 事后质检规则（DRL 唯一作者格式）
+// Fact: AuditFact（通话结束后的质检输入）
+// 注意：DRL 是可执行代码，纳入代码评审门禁
+// ============================================================
+package aegis.rules.quality;
+
+import com.aegis.rule.fact.AuditFact;
+
+rule "QA-001 未表明身份"
+  @ruleId("QA-001")
+  @severity("LOW")
+  @message("通话前 60 秒未明确表明身份及委托关系")
+  @legalBasis("催收行为规范 第3条")
+  @actions("AUDIT_ONLY")
+when
+  $a: AuditFact(
+        head60s != null,
+        !(head60s matches ".*(我是|这里是).{0,15}(公司|委托方|催收|客服).*")
+      )
+then
+end
+
+rule "QA-002 未核实债务人身份"
+  @ruleId("QA-002")
+  @severity("MEDIUM")
+  @message("通话前 120 秒未核实债务人身份")
+  @actions("AUDIT_ONLY")
+when
+  $a: AuditFact(
+        head120s != null,
+        !(head120s matches ".*(请问您是|确认一下您是|核实您的身份).*")
+      )
+then
+end
+
+rule "QA-003 通话时长异常短"
+  @ruleId("QA-003")
+  @severity("LOW")
+  @message("通话时长不足 30 秒即标记完成，可能存在敷衍")
+  @actions("AUDIT_ONLY")
+when
+  $a: AuditFact(durationSeconds < 30, status == "COMPLETED")
+then
+end

@@ -1,0 +1,10 @@
+# 统一行尾：仓库内一律 LF（Windows 批处理除外），避免 lint 与 diff 噪声
+* text=auto eol=lf
+
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+*.jar binary
+*.class binary
+*.png binary
+*.jpg binary
