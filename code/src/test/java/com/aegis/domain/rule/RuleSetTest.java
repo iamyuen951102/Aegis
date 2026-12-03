@@ -42,6 +42,13 @@ class RuleSetTest {
     }
 
     @Test
+    void indexPreservesDeclarationOrder() {
+        RuleSet ruleSet = new RuleSet(List.of(rule("QA-003"), rule("QA-001"), rule("QA-002")));
+
+        assertEquals(List.of("QA-003", "QA-001", "QA-002"), List.copyOf(ruleSet.index().keySet()));
+    }
+
+    @Test
     void ruleCopiesCollectionsAndDefaultsContextDeny() {
         List<Action> mutableActions = new java.util.ArrayList<>(List.of(Action.AUDIT_ONLY));
         Rule rule = new Rule("QA-003", "name", Category.PROCESS, Severity.LOW,

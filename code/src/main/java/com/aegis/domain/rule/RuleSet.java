@@ -1,5 +1,6 @@
 package com.aegis.domain.rule;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,10 +29,13 @@ public final class RuleSet {
             }
         }
         this.rules = List.copyOf(rules);
-        this.index = Map.copyOf(built);
+        // 用 LinkedHashMap + unmodifiableMap：Map.copyOf 不保证迭代顺序，
+        // 而"规则顺序可复现"是决策可复现的前提
+        this.index = Collections.unmodifiableMap(built);
     }
 
     /** 规则列表（保持规则包中的声明顺序，保证命中顺序可复现） */
+
     public List<Rule> rules() {
         return rules;
     }

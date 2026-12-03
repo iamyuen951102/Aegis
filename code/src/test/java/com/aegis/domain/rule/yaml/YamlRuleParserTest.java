@@ -217,6 +217,62 @@ class YamlRuleParserTest {
     }
 
     @Test
+    void reportsDuplicateRuleIdWithIndexes() {
+        String yaml = """
+                package: {key: dup2, version: 1.0.0, tenant: t1}
+                rules:
+                  - {id: SM-010, name: a, category: PROCESS, severity: LOW,
+                     when: {field: duration, op: lt, value: 5}, message: a, actions: [AUDIT_ONLY]}
+                  - {id: SM-010, name: b, category: PROCESS, severity: LOW,
+                     when: {field: duration, op: lt, value: 5}, message: b, actions: [AUDIT_ONLY]}
+                """;
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> parser.parse(yaml));
+
+        assertTrue(e.getMessage().contains("rules[1]"));
+        assertTrue(e.getMessage().contains("SM-010"));
+    }
+
+    @Test
+    void rejectsMissingValue() {
+        String yaml = """
+                package: {key: noval, version: 1.0.0, tenant: t1}
+                rules:
+                  - {id: SM-011, name: a, category: PROCESS, severity: LOW,
+                     when: {field: duration, op: lt}, message: a, actions: [AUDIT_ONLY]}
+                """;
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> parser.parse(yaml));
+        assertTrue(e.getMessage().contains("value"));
+    }
+
+    @Test
+    void rejectsNullValue() {
+        String yaml = """
+                package: {key: nullval, version: 1.0.0, tenant: t1}
+                rules:
+                  - {id: SM-012, name: a, category: PROCESS, severity: LOW,
+                     when: {field: duration, op: lt, value: null}, message: a, actions: [AUDIT_ONLY]}
+                """;
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> parser.parse(yaml));
+        assertTrue(e.getMessage().contains("value"));
+    }
+
+    @Test
+    void rejectsNonTextSeverity() {
+        String yaml = """
+                package: {key: badsev, version: 1.0.0, tenant: t1}
+                rules:
+                  - {id: SM-013, name: a, category: PROCESS, severity: 3,
+                     when: {field: duration, op: lt, value: 5}, message: a, actions: [AUDIT_ONLY]}
+                """;
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> parser.parse(yaml));
+        assertTrue(e.getMessage().contains("severity"));
+    }
+
+    @Test
     void rejectsBlankYaml() {
         assertThrows(IllegalArgumentException.class, () -> parser.parse("  "));
     }

@@ -19,7 +19,8 @@ import java.util.regex.Pattern;
  *    TRUE 视为命中。因此 NOT 不会把"缺数据"反转成命中——缺数据时既不放行也不误报。
  * 2. 数值比较统一走 BigDecimal，避免 Integer/Long/Double 混用导致漏判。
  * 3. 类型不匹配（如对数字做 containsAny）抛 IllegalArgumentException，视为规则配置
- *    错误，应在启动自检或单元测试中暴露，而不是在呼叫链路上静默放过。
+ *    错误。字段类型无法在加载期静态推断，因此该错误在首次求值时暴露，并由
+ *    CompiledRuleSet 附加规则 ID；应在启动自检（Day 3 装配）与单元测试中覆盖。
  */
 public final class DefaultExpressionCompiler implements ExpressionCompiler {
 

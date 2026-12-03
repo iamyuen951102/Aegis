@@ -175,6 +175,32 @@ class DefaultExpressionCompilerTest {
     }
 
     @Test
+    void neOnMissingFieldIsNotAHit() {
+        // 缺数据时连 NE 都不算命中：未知 != false
+        assertFalse(evaluate(new FieldExpr("status", Operator.NE, "COMPLETED"),
+                MapEvalContext.builder().build()));
+    }
+
+    @Test
+    void numericStringsCompareAsNumbers() {
+        MapEvalContext ctx = MapEvalContext.builder().set("duration", "20").build();
+
+        assertTrue(evaluate(new FieldExpr("duration", Operator.LT, 30), ctx));
+        assertTrue(evaluate(new FieldExpr("duration", Operator.EQ, 20), ctx));
+    }
+
+    @Test
+    void instantValuesCompareChronologically() {
+        MapEvalContext ctx = MapEvalContext.builder()
+                .set("startedAt", java.time.Instant.parse("2026-12-03T10:00:00Z"))
+                .build();
+
+        assertTrue(evaluate(new FieldExpr("startedAt", Operator.LT, "2026-12-03T11:00:00Z"), ctx));
+        assertTrue(evaluate(new FieldExpr("startedAt", Operator.EQ, "2026-12-03T10:00:00Z"), ctx));
+        assertFalse(evaluate(new FieldExpr("startedAt", Operator.GT, "2026-12-03T11:00:00Z"), ctx));
+    }
+
+    @Test
     void typeMismatchFailsLoudly() {
         Predicate<EvalContext> predicate = compiler.compile(
                 new FieldExpr("duration", Operator.CONTAINS_ANY, List.of("30")));

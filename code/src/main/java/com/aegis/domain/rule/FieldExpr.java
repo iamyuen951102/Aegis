@@ -17,7 +17,10 @@ public record FieldExpr(String field, Operator op, Object value) implements Expr
             throw new IllegalArgumentException("field cannot be blank");
         }
         Objects.requireNonNull(op, "operator cannot be null");
-        Objects.requireNonNull(value, "value cannot be null");
+        if (value == null) {
+            // 用 IAE 而非 NPE：value 来自 YAML 配置，属配置错误，调用方需要可读的提示
+            throw new IllegalArgumentException("value cannot be null");
+        }
 
         if (op.requiresCollectionValue()) {
             if (!(value instanceof Collection<?> values)) {

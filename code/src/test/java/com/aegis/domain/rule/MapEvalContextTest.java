@@ -78,6 +78,16 @@ class MapEvalContextTest {
     }
 
     @Test
+    void rejectsEmptyPathSegment() {
+        MapEvalContext ctx = MapEvalContext.builder().set("window.text", "x").build();
+
+        assertThrows(IllegalArgumentException.class, () -> ctx.get("window."));
+        assertThrows(IllegalArgumentException.class, () -> ctx.get(".window"));
+        assertThrows(IllegalArgumentException.class, () -> ctx.get("window..text"));
+        assertThrows(IllegalArgumentException.class, () -> MapEvalContext.builder().set("a..b", 1));
+    }
+
+    @Test
     void rejectsBlankFieldPath() {
         MapEvalContext ctx = MapEvalContext.builder().build();
 

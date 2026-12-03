@@ -110,9 +110,18 @@ public final class YamlRuleParser {
             throw new IllegalArgumentException("Rule package is missing non-empty 'rules' list");
         }
         List<Rule> rules = new ArrayList<>(rulesNode.size());
+        Map<String, Integer> seen = new LinkedHashMap<>();
         int index = 0;
         for (JsonNode ruleNode : rulesNode) {
-            rules.add(parseRule(ruleNode, index++));
+            Rule rule = parseRule(ruleNode, index);
+            Integer previous = seen.putIfAbsent(rule.id(), index);
+            if (previous != null) {
+                // 重复 ID 也带上定位：RuleSet 的兜底校验只能给出 ID，没有下标
+                throw new IllegalArgumentException(
+                        "rules[" + index + "] (" + rule.id() + ") duplicates rules[" + previous + "]");
+            }
+            rules.add(rule);
+            index++;
         }
         return new ParsedRulePackage(meta, new RuleSet(rules));
     }

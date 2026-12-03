@@ -2,8 +2,10 @@ package com.aegis.domain.rule;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.aegis.domain.decision.Action;
 import com.aegis.domain.decision.RuleHit;
 import com.aegis.domain.decision.Severity;
 import com.aegis.domain.rule.yaml.YamlRuleParser;
@@ -129,6 +131,58 @@ class RuleEngineTest {
                         indexOf(a), indexOf(b)))
                 .toList();
         assertEquals(sortedByDeclaration, ids);
+    }
+
+    @Test
+    void invalidRegexFailsAtCompileWithRuleId() {
+        Rule rule = new Rule("SM-REGEX", "坏正则", Category.PROHIBITED_PHRASE, Severity.MEDIUM,
+                new FieldExpr("window.text", Operator.MATCHES, "([a-z"),
+                "msg", null, List.of(Action.ALERT), null, null);
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> new RuleEngine().compile(new RuleSet(List.of(rule))));
+
+        assertTrue(e.getMessage().contains("SM-REGEX"));
+        assertTrue(e.getMessage().toLowerCase().contains("regex"));
+    }
+
+    @Test
+    void evaluationTypeErrorCarriesRuleId() {
+        Rule rule = new Rule("SM-TYPE", "类型错配", Category.PROCESS, Severity.LOW,
+                new FieldExpr("duration", Operator.CONTAINS_ANY, List.of("30")),
+                "msg", null, List.of(Action.AUDIT_ONLY), null, null);
+        CompiledRuleSet single = new RuleEngine().compile(new RuleSet(List.of(rule)));
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> single.evaluate(MapEvalContext.builder().set("duration", 30).build()));
+
+        assertTrue(e.getMessage().contains("SM-TYPE"));
+    }
+
+    @Test
+    void compiledRuleSetIsSafeForConcurrentEvaluation() throws Exception {
+        // 虚拟线程并发共享同一编译结果：命中结果必须与单线程一致
+        List<Integer> hours = List.of(7, 8, 12, 21, 22);
+        List<Integer> expected = List.of(1, 0, 0, 0, 1);
+        List<Integer> actual = new java.util.ArrayList<>();
+
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            List<java.util.concurrent.Future<Integer>> futures = new java.util.ArrayList<>();
+            for (int i = 0; i < 240; i++) {
+                int hour = hours.get(i % hours.size());
+                futures.add(executor.submit(() -> compiled
+                        .evaluate(MapEvalContext.builder().set("callTime.localHour", hour).build())
+                        .size()));
+            }
+            for (var future : futures) {
+                actual.add(future.get());
+            }
+        }
+
+        for (int i = 0; i < actual.size(); i++) {
+            assertEquals(expected.get(i % expected.size()), actual.get(i),
+                    "concurrent evaluation diverged at index " + i);
+        }
     }
 
     private static int indexOf(String ruleId) {

@@ -12,6 +12,7 @@ import java.util.Map;
  * 1. builder().set("callTime.localHour", 22) 自动构建嵌套结构
  * 2. 构造时深拷贝并冻结，规则执行期间数据不可被外部修改（决策可复现的前提）
  * 3. strict 模式下访问缺失字段立即抛错，用于规则自检，防止字段拼写错误静默失效
+ *    （已知限制：strict 在第一个缺失字段处即失败，一次只报一个字段）
  */
 public final class MapEvalContext implements EvalContext {
 
@@ -72,7 +73,14 @@ public final class MapEvalContext implements EvalContext {
         if (field == null || field.isBlank()) {
             throw new IllegalArgumentException("field cannot be blank");
         }
-        return field.split("\\.");
+        String[] segments = field.split("\\.", -1);
+        for (String segment : segments) {
+            // "a." / ".a" / "a..b" 属于配置写法错误，静默取到 a 会掩盖规则拼写问题
+            if (segment.isEmpty()) {
+                throw new IllegalArgumentException("field path has an empty segment: " + field);
+            }
+        }
+        return segments;
     }
 
     private static Map<String, Object> freeze(Map<String, Object> source) {

@@ -1,6 +1,7 @@
 package com.aegis.domain.rule;
 
 import com.aegis.domain.decision.RuleHit;
+import com.aegis.domain.decision.Severity;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -39,7 +40,15 @@ public final class CompiledRuleSet {
         Objects.requireNonNull(context, "context cannot be null");
         List<RuleHit> hits = new ArrayList<>();
         for (CompiledRule compiled : rules) {
-            if (compiled.matches(context)) {
+            boolean matched;
+            try {
+                matched = compiled.matches(context);
+            } catch (RuntimeException e) {
+                // 求值期异常（如规则字段类型与输入不符）必须带规则 ID，否则线上无法定位是哪条规则
+                throw new IllegalArgumentException(
+                        "Failed to evaluate rule " + compiled.rule().id() + ": " + e.getMessage(), e);
+            }
+            if (matched) {
                 hits.add(compiled.toRuleHit());
             }
         }
@@ -49,6 +58,6 @@ public final class CompiledRuleSet {
     /** 是否存在 BLOCK 级命中，供事前闸门快速判定 */
     public boolean hasBlockingHit(EvalContext context) {
         return evaluate(context).stream()
-                .anyMatch(hit -> hit.severity() == com.aegis.domain.decision.Severity.BLOCK);
+                .anyMatch(hit -> hit.severity() == Severity.BLOCK);
     }
 }
