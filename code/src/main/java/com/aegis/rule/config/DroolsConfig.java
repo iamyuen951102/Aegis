@@ -1,8 +1,10 @@
 package com.aegis.rule.config;
 
 import com.aegis.rule.DrlRuleBaseFactory;
+import com.aegis.rule.RuleBaseCatalog;
 import com.aegis.rule.RuleExecutionService;
 import com.aegis.rule.RuleMetadataResolver;
+import com.aegis.rule.TenantGrayRouter;
 import org.kie.api.KieBase;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -11,11 +13,13 @@ import org.springframework.context.annotation.Configuration;
 /**
  * Drools 装配
  *
- * 启动时序：解析 classpath 下全部 DRL -> 编译 KieBase -> 全量校验规则元数据。
+ * 启动时序：解析 classpath 下全部 DRL -> 编译 KieBase -> 全量校验规则元数据 -> 注册到版本目录。
  * 任一步失败都会让应用启动失败（fail-fast），避免坏规则在呼叫链路上才暴露。
  *
- * 已知限制：KieBase 仅在启动时构建一次，**不支持运行期热更新**；
- * 多版本并存 / 租户灰度 / 热更新由 P2 的 RuleBaseCatalog + KieContainer.updateToVersion 提供。
+ * 版本与灰度：
+ * - 启动时加载的 KieBase 注册为 {@code aegis.rule-engine.version}（默认 2.3.0）
+ * - {@link TenantGrayRouter} 按租户稳定哈希决定灰度版本；热更新通过
+ *   {@link RuleBaseCatalog#register(String, KieBase)} 原子替换，执行服务会自动感知。
  */
 @Configuration
 public class DroolsConfig {
@@ -37,7 +41,20 @@ public class DroolsConfig {
     }
 
     @Bean
-    public RuleExecutionService ruleExecutionService(KieBase aegisKieBase, RuleMetadataResolver resolver) {
-        return new RuleExecutionService(aegisKieBase, resolver);
+    public RuleBaseCatalog ruleBaseCatalog(
+            KieBase aegisKieBase,
+            @Value("${aegis.rule-engine.version:2.3.0}") String activeVersion) {
+        return new RuleBaseCatalog(activeVersion, aegisKieBase);
+    }
+
+    @Bean
+    public RuleExecutionService ruleExecutionService(RuleBaseCatalog ruleBaseCatalog, RuleMetadataResolver resolver) {
+        return new RuleExecutionService(ruleBaseCatalog, resolver);
+    }
+
+    @Bean
+    public TenantGrayRouter tenantGrayRouter(
+            @Value("${aegis.rule-engine.gray-percent:0}") int grayPercent) {
+        return new TenantGrayRouter(grayPercent);
     }
 }

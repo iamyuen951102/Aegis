@@ -1,0 +1,67 @@
+// ============================================================
+// Aegis 事中稽查规则（DRL 唯一作者格式）
+// Fact: WindowFact（滑动窗口）
+// contextDeny 语境排除：命中禁用词但同时出现"客户方陈述/复述原话/客户说"时不报，
+// 以纯 DRL matches 表达（可被 RETE 索引，不使用 eval）
+// 注意：DRL 是可执行代码，纳入代码评审门禁
+// ============================================================
+package aegis.rules.guard;
+
+import com.aegis.rule.fact.WindowFact;
+
+rule "RT-001 威胁性表述"
+  @ruleId("RT-001")
+  @severity("HIGH")
+  @message("检测到威胁性表述，已强制转人工")
+  @legalBasis("催收行为禁止性规定")
+  @actions("ALERT,FORCE_HANDOFF")
+when
+  $w: WindowFact(
+        text != null,
+        text matches ".*(上门|抓你|爆通讯录|找你家人|让你坐牢|起诉你).*",
+        !(text matches ".*(客户方陈述|复述客户原话|客户说).*")
+      )
+then
+end
+
+rule "RT-002 冒充公检法"
+  @ruleId("RT-002")
+  @severity("HIGH")
+  @message("疑似冒充公检法，已强制转人工")
+  @legalBasis("刑法第279条 冒充国家机关工作人员罪")
+  @actions("ALERT,FORCE_HANDOFF")
+when
+  $w: WindowFact(
+        text != null,
+        text matches ".*(公安|法院|检察院|警察).*",
+        text matches ".*(我是|我们是|这里是).*"
+      )
+then
+end
+
+rule "RT-003 超权限承诺减免"
+  @ruleId("RT-003")
+  @severity("MEDIUM")
+  @message("疑似超权限承诺减免，请注意话术规范")
+  @actions("ALERT,SUGGEST_SCRIPT")
+when
+  $w: WindowFact(
+        text != null,
+        text matches ".*(可以|给你|帮你).{0,6}(免|减免|打折|少还|优惠).*"
+      )
+then
+end
+
+rule "RT-004 侮辱性言语"
+  @ruleId("RT-004")
+  @severity("MEDIUM")
+  @message("检测到不当言语，请保持专业态度")
+  @actions("ALERT,SUGGEST_SCRIPT")
+when
+  $w: WindowFact(
+        text != null,
+        text matches ".*(废物|垃圾|人渣|骗子|老赖|不要脸).*",
+        !(text matches ".*(客户辱骂|客户说).*")
+      )
+then
+end

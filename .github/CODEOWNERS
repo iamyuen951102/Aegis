@@ -1,0 +1,14 @@
+# 规则文件即代码：DRL 的 RHS 可执行任意 Java（无沙箱），
+# 因此规则目录与规则引擎代码一律需要 owner 评审
+# 参考：doc/实施日志.md「规则引擎迁移 Drools P1」安全边界
+
+# 规则引擎实现
+/code/src/main/java/com/aegis/rule/            @iamyuen951102
+/code/src/test/java/com/aegis/rule/            @iamyuen951102
+
+# 规则本身（PC/RT/QA 全部 DRL）
+/code/src/main/resources/rules/                @iamyuen951102
+
+# 依赖与构建（Drools / mvel2 供应链风险）
+/pom.xml                                       @iamyuen951102
+/code/pom.xml                                  @iamyuen951102

@@ -63,10 +63,14 @@ management:
 aegis:
   # 规则引擎配置
   rule-engine:
-    rules-path: classpath:rules/
     # DRL 为唯一作者格式；启动时全量编译，失败即启动失败
     drl-location: classpath*:rules/**/*.drl
-    # cache-* 为 P2 预留（多版本 KieBase / 热更新时启用）；当前 KieBase 只在启动时构建一次
+    # 版本标识：会话创建时固化，供 RuleBaseCatalog 选择对应 KieBase
+    version: 2.3.0
+    # 租户灰度：0=全量使用 version；100=全量使用 gray-version；gray-version 为空表示灰度关闭
+    gray-percent: 0
+    gray-version: ""
+    # cache-* 为多版本 KieBase / 热更新预留（P2 后半段启用）
     cache-enabled: true
     cache-ttl-minutes: 10
 

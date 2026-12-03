@@ -43,17 +43,16 @@ class PrecheckRuleContractTest {
 
     @Test
     void loadsAllPrecheckRulesWithMetadata() {
-        long ruleCount = kieBase.getKiePackages().stream()
+        // KieBase 同时装载 PC/RT/QA 三类规则，这里只断言事前闸门部分
+        List<String> ruleIds = kieBase.getKiePackages().stream()
                 .flatMap(pkg -> pkg.getRules().stream())
-                .count();
+                .map(rule -> String.valueOf(rule.getMetaData().get("ruleId")))
+                .sorted()
+                .toList();
 
-        assertEquals(3, ruleCount);
         assertEquals(List.of("PC-001", "PC-002", "PC-003"),
-                kieBase.getKiePackages().stream()
-                        .flatMap(pkg -> pkg.getRules().stream())
-                        .map(rule -> String.valueOf(rule.getMetaData().get("ruleId")))
-                        .sorted()
-                        .toList());
+                ruleIds.stream().filter(id -> id.startsWith("PC-")).toList());
+        assertEquals(10, ruleIds.size(), "PC(3) + RT(4) + QA(3)");
     }
 
     @Test
