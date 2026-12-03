@@ -1,0 +1,40 @@
+// ============================================================
+// Aegis 事前闸门规则（DRL 唯一作者格式）
+// 审计字段与规则同文件：@ruleId / @severity / @message / @legalBasis / @actions
+// 注意：DRL 是可执行代码（RHS 可调用任意 Java），纳入代码评审门禁
+// ============================================================
+package aegis.rules.precheck;
+
+import com.aegis.rule.fact.PrecheckFact;
+
+rule "PC-001 禁呼时段"
+  @ruleId("PC-001")
+  @severity("BLOCK")
+  @message("当前时间不在允许外呼时段（8:00-21:00）")
+  @legalBasis("互联网金融逾期债务催收自律公约 第7条")
+  @actions("BLOCK")
+when
+  $f: PrecheckFact(localHour < 8 || localHour > 21)
+then
+end
+
+rule "PC-002 单日频次超限"
+  @ruleId("PC-002")
+  @severity("BLOCK")
+  @message("该债务人今日外呼已达 3 次上限")
+  @legalBasis("银保监会催收指引")
+  @actions("BLOCK")
+when
+  $f: PrecheckFact(todayCallCount >= 3)
+then
+end
+
+rule "PC-003 禁呼名单"
+  @ruleId("PC-003")
+  @severity("BLOCK")
+  @message("该号码在禁呼名单中（投诉/失联/特殊群体）")
+  @actions("BLOCK")
+when
+  $f: PrecheckFact(inBlacklist == true)
+then
+end

@@ -1,0 +1,45 @@
+package com.aegis.rule.fact;
+
+import java.util.Objects;
+
+/**
+ * 事前闸门事实（Drools Fact）
+ *
+ * 用 record 而非 Map：
+ * 1. 字段类型在编译期确定，DRL 约束里的拼写错误在 KieBase 构建期即报错
+ * 2. RETE 网络按类型索引，比 Map 取值更快
+ * 3. 不可变，可安全地被多个虚拟线程共享
+ *
+ * @param tenantId       租户
+ * @param caseId         案件
+ * @param agentId        坐席
+ * @param localHour      本地小时（0-23）
+ * @param todayCallCount 该债务人今日已呼次数
+ * @param inBlacklist    是否在禁呼名单
+ */
+public record PrecheckFact(
+        String tenantId,
+        String caseId,
+        String agentId,
+        int localHour,
+        int todayCallCount,
+        boolean inBlacklist
+) {
+
+    public PrecheckFact {
+        Objects.requireNonNull(tenantId, "tenantId cannot be null");
+        if (tenantId.isBlank()) {
+            throw new IllegalArgumentException("tenantId cannot be blank");
+        }
+        Objects.requireNonNull(caseId, "caseId cannot be null");
+        if (caseId.isBlank()) {
+            throw new IllegalArgumentException("caseId cannot be blank");
+        }
+        if (localHour < 0 || localHour > 23) {
+            throw new IllegalArgumentException("localHour must be within 0-23 but was " + localHour);
+        }
+        if (todayCallCount < 0) {
+            throw new IllegalArgumentException("todayCallCount cannot be negative");
+        }
+    }
+}

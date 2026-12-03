@@ -1,0 +1,10 @@
+# yamllint 配置（规则引擎 DRL + Spring 配置）
+# 说明：JDBC URL 等标量无法折行，因此把行宽上限放宽到 120
+extends: default
+
+rules:
+  line-length:
+    max: 120
+  document-start: disable
+  comments:
+    min-spaces-from-content: 1
