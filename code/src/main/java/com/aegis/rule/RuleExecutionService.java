@@ -58,6 +58,13 @@ public final class RuleExecutionService {
         }
     }
 
+    /**
+     * 解析版本对应的会话
+     *
+     * 语义说明（有意为之的"最终一致"）：catalog.require 与 compute 之间存在极小时间窗口，
+     * 若恰在此时发生同版本热替换，本次判定可能仍用旧 KieBase；下一次判定即刷新。
+     * 合规上可接受（同一次判定不会混用两套规则），也避免了为热更新引入全局锁。
+     */
     private SessionHolder sessionFor(String ruleVersion) {
         KieBase current = catalog.require(ruleVersion);
         String key = ruleVersion.trim();

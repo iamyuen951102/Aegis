@@ -52,6 +52,12 @@ public class DroolsConfig {
         return new RuleExecutionService(ruleBaseCatalog, resolver);
     }
 
+    /**
+     * 租户灰度路由
+     *
+     * 当前仅完成"路由能力 + 稳定性验证"，调用方（Gate/Guard Agent）在 P3 接入；
+     * 在此之前 gray-percent 默认 0，不影响线上判定口径。
+     */
     @Bean
     public TenantGrayRouter tenantGrayRouter(
             @Value("${aegis.rule-engine.gray-percent:0}") int grayPercent) {

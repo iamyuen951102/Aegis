@@ -50,9 +50,16 @@ class GuardRuleContractTest {
 
     @Test
     void rt001ContextDenySuppressesCustomerQuotation() {
-        // 坐席复述客户原话时不应误报
+        // 必须"触发词 + 排除短语"同时存在，才真正验证 contextDeny
+        assertTrue(ids(service.evaluate(window("他说要上门"))).contains("RT-001"), "control: 无排除短语应命中");
         assertFalse(ids(service.evaluate(window("客户说你们要上门"))).contains("RT-001"));
-        assertFalse(ids(service.evaluate(window("我复述一下客户原话：他说要让你们起诉我"))).contains("RT-001"));
+        assertFalse(ids(service.evaluate(window("我复述一下客户原话：他说要上门"))).contains("RT-001"));
+    }
+
+    @Test
+    void rt001ContextDenyIsTextHeuristicAndMayOverSuppress() {
+        // 已知局限（P3 说话人分离解决）：坐席辱骂后紧跟"客户说的"会被整体抑制
+        assertFalse(ids(service.evaluate(window("你这个老赖，客户说的"))).contains("RT-004"));
     }
 
     @Test

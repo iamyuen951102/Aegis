@@ -10,5 +10,4 @@
 /code/src/main/resources/rules/                @iamyuen951102
 
 # 依赖与构建（Drools / mvel2 供应链风险）
-/pom.xml                                       @iamyuen951102
 /code/pom.xml                                  @iamyuen951102
