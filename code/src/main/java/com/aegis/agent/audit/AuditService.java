@@ -1,7 +1,7 @@
 package com.aegis.agent.audit;
 
 import com.aegis.domain.decision.RuleHit;
-import com.aegis.domain.decision.RuleHit;
+import com.aegis.infrastructure.metrics.AegisMetrics;
 import com.aegis.rule.RuleExecutionService;
 import com.aegis.rule.VersionSelector;
 import com.aegis.rule.fact.AuditFact;
@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -57,14 +58,17 @@ public class AuditService {
     private final Executor executor;
     private final int maxSessions;
     private final int maxRetainedJobs;
+    private final AegisMetrics metrics;
     private final ConcurrentMap<String, JobState> jobs = new ConcurrentHashMap<>();
 
+    @Autowired
     public AuditService(
             RuleExecutionService ruleExecutionService,
             VersionSelector versionSelector,
             @org.springframework.beans.factory.annotation.Qualifier("auditExecutor") Executor executor,
             @Value("${aegis.agent.audit.max-sessions:500}") int maxSessions,
-            @Value("${aegis.agent.audit.max-retained-jobs:100}") int maxRetainedJobs) {
+            @Value("${aegis.agent.audit.max-retained-jobs:100}") int maxRetainedJobs,
+            AegisMetrics metrics) {
         this.ruleExecutionService = Objects.requireNonNull(ruleExecutionService, "ruleExecutionService cannot be null");
         this.versionSelector = Objects.requireNonNull(versionSelector, "versionSelector cannot be null");
         this.executor = Objects.requireNonNull(executor, "executor cannot be null");
@@ -76,6 +80,17 @@ public class AuditService {
         }
         this.maxSessions = maxSessions;
         this.maxRetainedJobs = maxRetainedJobs;
+        this.metrics = Objects.requireNonNull(metrics, "metrics cannot be null");
+    }
+
+    /** 轻量装配（单测用）：不接指标注册表 */
+    public AuditService(
+            RuleExecutionService ruleExecutionService,
+            VersionSelector versionSelector,
+            Executor executor,
+            int maxSessions,
+            int maxRetainedJobs) {
+        this(ruleExecutionService, versionSelector, executor, maxSessions, maxRetainedJobs, AegisMetrics.noop());
     }
 
     /**
@@ -110,6 +125,14 @@ public class AuditService {
      * 幂等：只有 PENDING 的任务会被执行；已执行/执行中的直接返回当前快照。
      */
     public AuditJob run(String jobId) {
+        return runInternal(jobId, System.nanoTime());
+    }
+
+    /**
+     * @param startedAtNanos 用于记录**本次**执行耗时；只在真正跑起来的这一次记账
+     *                       （幂等重跑直接返回快照，不重复计数，也不会污染分位）
+     */
+    private AuditJob runInternal(String jobId, long startedAtNanos) {
         JobState job = jobs.get(jobId);
         if (job == null) {
             throw new IllegalArgumentException("unknown audit job: " + jobId);
@@ -139,10 +162,14 @@ public class AuditService {
                 }
             }
             job.complete();
+            metrics.auditBatch(System.nanoTime() - startedAtNanos,
+                    job.processed().get(), job.failures().get());
             log.info("质检任务完成：job={} processed={} failed={} findings={}",
                     jobId, job.processed().get(), job.failures().get(), job.snapshot().findingCount());
         } catch (RuntimeException e) {
             job.fail(e.getMessage());
+            metrics.auditBatch(System.nanoTime() - startedAtNanos,
+                    job.processed().get(), job.failures().get());
             log.error("质检任务失败：job={}", jobId, e);
         }
         return job.snapshot();
