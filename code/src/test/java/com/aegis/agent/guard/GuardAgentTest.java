@@ -19,6 +19,7 @@ import com.aegis.rule.TenantGrayRouter;
 import com.aegis.rule.VersionSelector;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -301,6 +302,41 @@ class GuardAgentTest {
         assertEquals(2, decision.alerts().size(), "HIGH 不可否决，MEDIUM 也不应被这次调用连带否决");
         assertEquals(ConfirmationStatus.NOT_ATTEMPTED, decision.confirmation());
         assertEquals(0, confirmer.calls(), "HIGH 命中时调模型不会改变处置结果，只会白烧预算");
+    }
+
+    @Test
+    void lowOnlyHitDoesNotSpendBudget() {
+        // guard.drl 的 RT 规则只有 HIGH/MEDIUM，LOW 路径用测试专用 DRL 验证：
+        // 若有人把确认条件写成 >= MEDIUM 或去掉严重度判断，此条会变红
+        String drl = """
+                package aegis.rules.probe;
+
+                import com.aegis.rule.fact.WindowFact;
+
+                rule "LOW-PROBE"
+                  @ruleId("LOW-PROBE")
+                  @severity("LOW")
+                  @message("低危提示")
+                  @actions("AUDIT_ONLY")
+                when
+                  $w: WindowFact(text != null, text matches ".*低危词.*")
+                then
+                end
+                """;
+        KieBase kieBase = DrlRuleBaseFactory.fromDrlTexts(Map.of("low-probe.drl", drl));
+        new RuleMetadataResolver().validateAll(kieBase);
+        RuleExecutionService lowService = new RuleExecutionService(
+                new RuleBaseCatalog("2.3.0", kieBase), new RuleMetadataResolver());
+        StubConfirmer confirmer = new StubConfirmer();
+        GuardAgent agent = new GuardAgent(lowService, versionSelector, confirmer,
+                settings(2, 5, Duration.ofSeconds(1), 100), Runnable::run);
+
+        GuardDecision decision = agent.inspect(frame("s1", "低危词"));
+
+        assertEquals(Severity.LOW, decision.highestSeverity());
+        assertEquals(1, decision.alerts().size(), "LOW 仍需记录/提示，只是不需要模型确认");
+        assertEquals(ConfirmationStatus.NOT_ATTEMPTED, decision.confirmation());
+        assertEquals(0, confirmer.calls());
     }
 
     @Test
