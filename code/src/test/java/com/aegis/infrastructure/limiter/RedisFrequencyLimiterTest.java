@@ -103,7 +103,7 @@ class RedisFrequencyLimiterTest {
         assertTrue(decision.allowed(), "Redis 不可用时放行（fail-open）");
         assertTrue(decision.degraded());
         assertTrue(decision.outcomes().get(0).degraded());
-        assertEquals(0, decision.outcomes().get(0).count(), "降级时计数无意义");
+        assertEquals(-1, decision.outcomes().get(0).count(), "降级时 count=-1，明确表示计数不可用");
     }
 
     @Test
@@ -122,6 +122,30 @@ class RedisFrequencyLimiterTest {
         assertFalse(first.outcomes().get(0).degraded(), "日维度正常");
         assertTrue(first.outcomes().get(1).degraded(), "小时维度降级");
         assertFalse(second.allowed(), "正常维度仍然生效（日维度第 2 次超限）");
+    }
+
+    @Test
+    void keyEscapesDelimiterInSegments() {
+        FakeStore store = new FakeStore();
+        RedisFrequencyLimiter limiter = new RedisFrequencyLimiter(store, "freq");
+
+        limiter.check("t:1", "c:1", List.of(daily(5)));
+
+        String key = store.counts.keySet().iterator().next();
+        assertTrue(key.startsWith("freq:t%3A1:c%3A1:DAILY_CALL:"), "冒号必须转义，避免拆错键结构: " + key);
+    }
+
+    @Test
+    void trimsTenantAndCaseSoPaddedIdsShareCounter() {
+        FakeStore store = new FakeStore();
+        RedisFrequencyLimiter limiter = new RedisFrequencyLimiter(store, "freq");
+        FrequencyRule rule = daily(1);
+
+        assertTrue(limiter.check(" t1 ", " c1 ", List.of(rule)).allowed());
+
+        assertEquals("freq:t1:c1:DAILY_CALL:" + DAY_START.getEpochSecond(),
+                store.counts.keySet().iterator().next());
+        assertFalse(limiter.check("t1", "c1", List.of(rule)).allowed(), "trim 后应命中同一个计数");
     }
 
     @Test

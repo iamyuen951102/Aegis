@@ -1,15 +1,18 @@
 package com.aegis.infrastructure.limiter;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 
@@ -57,6 +60,24 @@ class RedisCounterStoreTest {
         RedisCounterStore store = new RedisCounterStore(redis, 60);
 
         assertThrows(IllegalStateException.class, () -> store.incrementAndExpire("k", 60));
+    }
+
+    @Test
+    void scriptIsAtomicIncrementWithExpiryAndTtlRepair() {
+        // 契约测试：Lua 在本仓库里无法用 mock 验证行为（需要真实 Redis，见实施日志遗留），
+        // 但至少要钉死脚本里同时出现 INCR / TTL / EXPIRE —— 少任何一个都会退化成
+        // "计数与过期分两步"，正是分步实现要避免的缺陷。
+        StringRedisTemplate redis = redisReturning(1L);
+        RedisCounterStore store = new RedisCounterStore(redis, 0);
+
+        store.incrementAndExpire("k", 10);
+
+        ArgumentCaptor<RedisScript> scriptCaptor = ArgumentCaptor.forClass(RedisScript.class);
+        verify(redis, atLeastOnce()).execute(scriptCaptor.capture(), any(List.class), any(Object.class));
+        String script = String.valueOf(scriptCaptor.getValue().getScriptAsString());
+        assertTrue(script.contains("INCR"), "脚本必须包含 INCR: " + script);
+        assertTrue(script.contains("EXPIRE"), "脚本必须包含 EXPIRE: " + script);
+        assertTrue(script.contains("TTL"), "脚本必须修复无 TTL 的脏键: " + script);
     }
 
     @Test

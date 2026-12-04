@@ -16,6 +16,12 @@ import org.springframework.data.redis.core.script.RedisScript;
  *
  * 过期时间 = 窗口长度 + grace：窗口结束后仍保留 grace 秒，避免"窗口末尾写入、
  * 下一秒就被清空"的竞态；grace 由配置给出，默认 60 秒。
+ *
+ * 失败边界（有意为之）：
+ * - 脚本**整体**原子执行；执行期异常（连接中断、集群切换、脚本错误）一律上抛，
+ *   由 {@link RedisFrequencyLimiter} 按 fail-open 降级 —— 不会出现"计了数但没设 TTL"的中间态；
+ * - Redis 侧内存淘汰（maxmemory-policy）可能把计数键挤掉：计数回到 1，效果是**放宽**限流，
+ *   与降级方向一致，可接受；需要严格计数时应给该实例配置 noeviction 或独立实例。
  */
 class RedisCounterStore implements CounterStore {
 
@@ -49,7 +55,8 @@ class RedisCounterStore implements CounterStore {
         Long count = redis.execute(INCREMENT_SCRIPT, List.of(key), ttl);
         if (count == null) {
             // 脚本返回 null 说明命令未被正常执行（连接被中断等）：让上层按降级处理
-            throw new IllegalStateException("redis returned null count for key " + key);
+            throw new IllegalStateException("Redis script returned null for key " + key
+                    + " - possible connection interruption, cluster failover or script error");
         }
         return count;
     }
