@@ -132,8 +132,11 @@ aegis:
   # 缓存配置
   cache:
     blacklist:
+      # L1 Caffeine 上限与 TTL
       max-size: 10000
       ttl-minutes: 5
+      # L2 Redis 集合 TTL（分钟）
+      redis-ttl-minutes: 60
     rule-package:
       max-size: 100
       ttl-minutes: 10
