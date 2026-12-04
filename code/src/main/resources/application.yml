@@ -135,7 +135,10 @@ aegis:
       # L1 Caffeine 上限与 TTL
       max-size: 10000
       ttl-minutes: 5
-      # L2 Redis 集合 TTL（分钟）
+      # CLEAR（不在名单）的 L1 TTL：比 BLOCKED 短，缩短多实例下"刚拉黑仍被放行"的窗口
+      clear-ttl-seconds: 60
+      # L2 Redis TTL（分钟，必须 >= 1）：同时是"名单已加载"标记的过期时间，
+      # 过期后查询返回 UNKNOWN 而不是放行；名单刷新周期必须小于该值
       redis-ttl-minutes: 60
     rule-package:
       max-size: 100

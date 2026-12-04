@@ -16,17 +16,18 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 /**
- * 两级黑名单缓存：读路径/写路径语义用内存替身穷举
+ * 两级黑名单缓存：读/写路径语义用内存替身穷举
  *
- * 重点不是"Caffeine 能缓存"，而是三个容易做错的口径：
- * 1. CLEAR 必须进 L1（否则陌生号码每次都穿透到 Redis）；
- * 2. UNKNOWN 必须**不**进 L1（一次抖动不能污染后续 5 分钟）；
- * 3. 预加载/失效必须先写 L2 再清 L1（顺序反了会按旧名单判定）。
+ * 四个容易做错的口径（都在这里钉死）：
+ * 1. CLEAR 必须进 L1（否则陌生号码每次都穿透 Redis）；
+ * 2. UNKNOWN **不**进 L1（一次抖动/未加载不能污染后续判断）；
+ * 3. 预加载/失效必须先写 L2、再递增版本、最后清 L1；
+ * 4. blockedHits 必须包含 L1 命中（否则红线拦截量被系统性低估）。
  */
 class CaffeineRedisBlacklistCacheTest {
 
     private static CaffeineRedisBlacklistCache cache(FakeStore store) {
-        return new CaffeineRedisBlacklistCache(store, 1000, Duration.ofMinutes(5));
+        return new CaffeineRedisBlacklistCache(store, 1000, Duration.ofMinutes(5), Duration.ofSeconds(60));
     }
 
     @Test
@@ -38,18 +39,20 @@ class CaffeineRedisBlacklistCacheTest {
         assertEquals(BlacklistState.BLOCKED, cache.lookup("t1", "p1"));
         assertEquals(BlacklistState.BLOCKED, cache.lookup("t1", "p1"));
 
-        assertEquals(1, store.isMemberCalls.get(), "第二次查询应由 L1 命中");
+        assertEquals(1, store.lookupCalls.get(), "第二次查询应由 L1 命中");
+        assertEquals(2, cache.stats().blockedHits(), "blockedHits 必须含 L1 命中");
     }
 
     @Test
     void clearResultIsNegativelyCachedToStopPenetration() {
         FakeStore store = new FakeStore();
         CaffeineRedisBlacklistCache cache = cache(store);
+        cache.preload("t1", List.of());
 
         assertEquals(BlacklistState.CLEAR, cache.lookup("t1", "stranger"));
         assertEquals(BlacklistState.CLEAR, cache.lookup("t1", "stranger"));
 
-        assertEquals(1, store.isMemberCalls.get(), "CLEAR 也进 L1，避免陌生号码每次穿透 Redis");
+        assertEquals(1, store.lookupCalls.get(), "CLEAR 也进 L1，避免陌生号码每次穿透 Redis");
     }
 
     @Test
@@ -61,14 +64,26 @@ class CaffeineRedisBlacklistCacheTest {
         assertEquals(BlacklistState.UNKNOWN, cache.lookup("t1", "p1"));
         assertEquals(BlacklistState.UNKNOWN, cache.lookup("t1", "p1"));
 
-        assertEquals(2, store.isMemberCalls.get(), "UNKNOWN 不缓存，恢复后应能重新判定");
+        assertEquals(2, store.lookupCalls.get(), "UNKNOWN 不缓存，恢复后应能重新判定");
         assertEquals(2, cache.stats().unknown());
+    }
+
+    @Test
+    void notLoadedTenantIsUnknownInsteadOfClear() {
+        FakeStore store = new FakeStore();
+        // 不调用 preload：名单未加载
+        CaffeineRedisBlacklistCache cache = cache(store);
+
+        assertEquals(BlacklistState.UNKNOWN, cache.lookup("t1", "p1"), "名单未加载不能当成不在名单里");
+        assertEquals(BlacklistState.UNKNOWN, cache.lookup("t1", "p1"));
+        assertEquals(2, store.lookupCalls.get(), "UNKNOWN 不缓存");
     }
 
     @Test
     void preloadTakesEffectImmediatelyByDroppingStaleL1() {
         FakeStore store = new FakeStore();
         CaffeineRedisBlacklistCache cache = cache(store);
+        cache.preload("t1", List.of());
         assertEquals(BlacklistState.CLEAR, cache.lookup("t1", "p1"));
 
         cache.preload("t1", List.of("p1"));
@@ -77,7 +92,7 @@ class CaffeineRedisBlacklistCacheTest {
     }
 
     @Test
-    void preloadingEmptyListClearsTenantBlacklist() {
+    void preloadingEmptyListClearsTenantBlacklistButStaysLoaded() {
         FakeStore store = new FakeStore();
         CaffeineRedisBlacklistCache cache = cache(store);
         cache.preload("t1", List.of("p1"));
@@ -85,11 +100,11 @@ class CaffeineRedisBlacklistCacheTest {
 
         cache.preload("t1", List.of());
 
-        assertEquals(BlacklistState.CLEAR, cache.lookup("t1", "p1"));
+        assertEquals(BlacklistState.CLEAR, cache.lookup("t1", "p1"), "已加载的空名单 = CLEAR，而不是 UNKNOWN");
     }
 
     @Test
-    void invalidateClearsBothLayers() {
+    void invalidateClearsBothLayersAndReturnsToUnknown() {
         FakeStore store = new FakeStore();
         CaffeineRedisBlacklistCache cache = cache(store);
         cache.preload("t1", List.of("p1"));
@@ -97,7 +112,7 @@ class CaffeineRedisBlacklistCacheTest {
 
         cache.invalidate("t1");
 
-        assertEquals(BlacklistState.CLEAR, cache.lookup("t1", "p1"));
+        assertEquals(BlacklistState.UNKNOWN, cache.lookup("t1", "p1"), "撤销后不再是 CLEAR（不知道）");
     }
 
     @Test
@@ -109,7 +124,7 @@ class CaffeineRedisBlacklistCacheTest {
 
         cache.invalidate("t1");
 
-        assertEquals(BlacklistState.CLEAR, cache.lookup("t1", "p1"));
+        assertEquals(BlacklistState.UNKNOWN, cache.lookup("t1", "p1"));
         assertEquals(BlacklistState.BLOCKED, cache.lookup("t2", "p1"), "其他租户不受影响");
     }
 
@@ -129,7 +144,7 @@ class CaffeineRedisBlacklistCacheTest {
     }
 
     @Test
-    void statsSeparateL1L2AndUnknown() {
+    void statsExposeCacheHitRateSeparatelyFromServeRate() {
         FakeStore store = new FakeStore();
         CaffeineRedisBlacklistCache cache = cache(store);
         cache.preload("t1", List.of("p1"));
@@ -141,11 +156,12 @@ class CaffeineRedisBlacklistCacheTest {
 
         BlacklistStats stats = cache.stats();
         assertEquals(2, stats.l1Hits());
-        assertEquals(2, stats.l2Responses());
         assertEquals(2, stats.l1Misses());
+        assertEquals(2, stats.l2Responses());
         assertEquals(0, stats.unknown());
-        assertEquals(1, stats.blockedHits());
-        assertEquals(1.0, stats.hitRate(), "缓存服务率应为 100%");
+        assertEquals(2, stats.blockedHits(), "L2 一次 + L1 一次命中 BLOCKED");
+        assertEquals(0.5, stats.l1HitRate(), "真正的缓存命中率 = 2/4");
+        assertEquals(1.0, stats.hitRate(), "服务率（含 L2）= 4/4，不能用来证明缓存有效");
     }
 
     @Test
@@ -155,11 +171,11 @@ class CaffeineRedisBlacklistCacheTest {
         cache.preload("t1", List.of("p1"));
 
         assertEquals(BlacklistState.BLOCKED, cache.lookup(" t1 ", " p1 "));
-        assertEquals(1, store.isMemberCalls.get());
+        assertEquals(1, store.lookupCalls.get());
     }
 
     @Test
-    void preloadIgnoresNullAndBlankSubjects() {
+    void preloadDropsBlankSubjectsButWarns() {
         FakeStore store = new FakeStore();
         CaffeineRedisBlacklistCache cache = cache(store);
 
@@ -179,27 +195,33 @@ class CaffeineRedisBlacklistCacheTest {
         assertThrows(NullPointerException.class, () -> cache.preload("t1", null));
         assertThrows(IllegalArgumentException.class, () -> cache.invalidate(" "));
         assertThrows(IllegalArgumentException.class,
-                () -> new CaffeineRedisBlacklistCache(store, 0, Duration.ofMinutes(5)));
+                () -> new CaffeineRedisBlacklistCache(store, 0, Duration.ofMinutes(5), Duration.ofSeconds(60)));
         assertThrows(IllegalArgumentException.class,
-                () -> new CaffeineRedisBlacklistCache(store, 10, Duration.ZERO));
+                () -> new CaffeineRedisBlacklistCache(store, 10, Duration.ZERO, Duration.ofSeconds(60)));
+        assertThrows(IllegalArgumentException.class,
+                () -> new CaffeineRedisBlacklistCache(store, 10, Duration.ofMinutes(5), Duration.ZERO));
         assertThrows(NullPointerException.class,
-                () -> new CaffeineRedisBlacklistCache(null, 10, Duration.ofMinutes(5)));
+                () -> new CaffeineRedisBlacklistCache(null, 10, Duration.ofMinutes(5), Duration.ofSeconds(60)));
     }
 
-    /** 内存集合替身：可整体故障 */
+    /** 内存集合替身：可整体故障；未 preload 的租户返回 UNKNOWN（模拟 loaded 标记缺失） */
     private static final class FakeStore implements BlacklistStore {
 
         private final Map<String, Set<String>> sets = new ConcurrentHashMap<>();
-        private final AtomicInteger isMemberCalls = new AtomicInteger();
+        private final AtomicInteger lookupCalls = new AtomicInteger();
         private volatile boolean fail;
 
         @Override
-        public boolean isMember(String tenantId, String subjectId) {
-            isMemberCalls.incrementAndGet();
+        public BlacklistState lookup(String tenantId, String subjectId) {
+            lookupCalls.incrementAndGet();
             if (fail) {
                 throw new IllegalStateException("redis down");
             }
-            return sets.getOrDefault(tenantId, Set.of()).contains(subjectId);
+            Set<String> set = sets.get(tenantId);
+            if (set == null) {
+                return BlacklistState.UNKNOWN;
+            }
+            return set.contains(subjectId) ? BlacklistState.BLOCKED : BlacklistState.CLEAR;
         }
 
         @Override

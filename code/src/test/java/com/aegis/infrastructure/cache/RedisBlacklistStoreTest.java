@@ -1,7 +1,6 @@
 package com.aegis.infrastructure.cache;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -12,89 +11,107 @@ import static org.mockito.Mockito.when;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
-import org.springframework.data.redis.core.SetOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 
 /**
- * Redis 黑名单存储适配器：成员判断、原子替换、键转义
+ * Redis 黑名单存储适配器：三态查询、原子替换、键转义、null 结果按失败处理
  */
 class RedisBlacklistStoreTest {
 
-    @SuppressWarnings("unchecked")
-    private static SetOperations<String, String> setOps(StringRedisTemplate redis) {
-        SetOperations<String, String> ops = mock(SetOperations.class);
-        when(redis.opsForSet()).thenReturn(ops);
-        return ops;
+    /** 查询用两把键：成员集合 + loaded 标记 */
+    private static final List<String> LOOKUP_KEYS = List.of("blacklist:t1", "blacklist:t1:loaded");
+    /** 替换用三把键：成员集合 + loaded 标记 + staging 临时集合 */
+    private static final List<String> REPLACE_KEYS =
+            List.of("blacklist:t1", "blacklist:t1:loaded", "blacklist:t1:staging");
+
+    /** 只接管 execute（varargs 的参数个数随名单长度变化，用 Answer 避免匹配歧义） */
+    private static StringRedisTemplate redisReturning(Long value) {
+        return mock(StringRedisTemplate.class, invocation -> {
+            if ("execute".equals(invocation.getMethod().getName())) {
+                return value;
+            }
+            return org.mockito.Answers.RETURNS_DEFAULTS.answer(invocation);
+        });
     }
 
     @Test
-    void isMemberDelegatesToRedisSet() {
-        StringRedisTemplate redis = mock(StringRedisTemplate.class);
-        SetOperations<String, String> ops = setOps(redis);
-        when(ops.isMember("blacklist:t1", "p1")).thenReturn(true);
-        when(ops.isMember("blacklist:t1", "p2")).thenReturn(false);
-        RedisBlacklistStore store = new RedisBlacklistStore(redis, 3600);
+    void lookupMapsTriStateFromScript() {
+        RedisBlacklistStore blocked = new RedisBlacklistStore(redisReturning(1L), 3600);
+        RedisBlacklistStore clear = new RedisBlacklistStore(redisReturning(0L), 3600);
+        RedisBlacklistStore notLoaded = new RedisBlacklistStore(redisReturning(-1L), 3600);
 
-        assertTrue(store.isMember("t1", "p1"));
-        assertFalse(store.isMember("t1", "p2"));
+        assertEquals(BlacklistState.BLOCKED, blocked.lookup("t1", "p1"));
+        assertEquals(BlacklistState.CLEAR, clear.lookup("t1", "p1"));
+        assertEquals(BlacklistState.UNKNOWN, notLoaded.lookup("t1", "p1"), "名单未加载必须是 UNKNOWN");
     }
 
     @Test
-    void nullMembershipIsTreatedAsFailure() {
-        StringRedisTemplate redis = mock(StringRedisTemplate.class);
-        SetOperations<String, String> ops = setOps(redis);
-        when(ops.isMember("blacklist:t1", "p1")).thenReturn(null);
+    void lookupPassesMemberSetAndLoadedMarkerKeys() {
+        StringRedisTemplate redis = redisReturning(0L);
         RedisBlacklistStore store = new RedisBlacklistStore(redis, 3600);
 
-        assertThrows(IllegalStateException.class, () -> store.isMember("t1", "p1"));
+        store.lookup("t1", "p1");
+
+        verify(redis).execute(any(RedisScript.class), eq(LOOKUP_KEYS), eq("p1"));
+    }
+
+    @Test
+    void nullLookupResultIsTreatedAsFailure() {
+        RedisBlacklistStore store = new RedisBlacklistStore(redisReturning(null), 3600);
+
+        assertThrows(IllegalStateException.class, () -> store.lookup("t1", "p1"));
     }
 
     @Test
     void replaceSendsTtlAndMembersInOneScriptCall() {
-        StringRedisTemplate redis = mock(StringRedisTemplate.class);
-        when(redis.execute(any(RedisScript.class), any(List.class), any(Object.class)))
-                .thenReturn(1L);
+        StringRedisTemplate redis = redisReturning(1L);
         RedisBlacklistStore store = new RedisBlacklistStore(redis, 3600);
 
         store.replace("t1", List.of("p1", "p2"));
 
-        // TTL 在 ARGV[1]，成员跟在后面；一次 Lua 调用完成 DEL+SADD+EXPIRE
-        verify(redis).execute(any(RedisScript.class), eq(List.of("blacklist:t1")),
-                eq(3600L), eq("p1"), eq("p2"));
+        verify(redis).execute(any(RedisScript.class), eq(REPLACE_KEYS), eq(3600L), eq("p1"), eq("p2"));
     }
 
     @Test
-    void replaceWithNoMembersOnlyDeletes() {
-        StringRedisTemplate redis = mock(StringRedisTemplate.class);
-        when(redis.execute(any(RedisScript.class), any(List.class), any(Object.class)))
-                .thenReturn(1L);
+    void replaceWithNoMembersStillMarksTenantLoaded() {
+        StringRedisTemplate redis = redisReturning(1L);
         RedisBlacklistStore store = new RedisBlacklistStore(redis, 3600);
 
         store.replace("t1", List.of());
 
-        verify(redis).execute(any(RedisScript.class), eq(List.of("blacklist:t1")), eq(3600L));
+        // 空名单也要执行脚本：否则 loaded 标记不写，查询会退化成 UNKNOWN
+        verify(redis).execute(any(RedisScript.class), eq(REPLACE_KEYS), eq(3600L));
     }
 
     @Test
-    void deleteRemovesTenantKey() {
+    void nullReplaceResultIsTreatedAsFailure() {
+        RedisBlacklistStore store = new RedisBlacklistStore(redisReturning(null), 3600);
+
+        assertThrows(IllegalStateException.class, () -> store.replace("t1", List.of("p1")),
+                "脚本未执行成功不能被当成替换成功");
+    }
+
+    @Test
+    void deleteRemovesMemberLoadedAndStagingKeys() {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         RedisBlacklistStore store = new RedisBlacklistStore(redis, 3600);
 
         store.delete("t1");
 
-        verify(redis).delete("blacklist:t1");
+        verify(redis).delete(REPLACE_KEYS);
     }
 
     @Test
-    void keyEscapesDelimiterInTenant() {
-        StringRedisTemplate redis = mock(StringRedisTemplate.class);
-        SetOperations<String, String> ops = setOps(redis);
-        when(ops.isMember("blacklist:t%3A1", "p1")).thenReturn(true);
+    void keysEscapeColonAndPercentInTenant() {
+        StringRedisTemplate redis = redisReturning(0L);
         RedisBlacklistStore store = new RedisBlacklistStore(redis, 3600);
 
-        assertTrue(store.isMember("t:1", "p1"));
-        verify(ops).isMember("blacklist:t%3A1", "p1");
+        store.lookup("t:1%2", "p1");
+
+        verify(redis).execute(any(RedisScript.class),
+                eq(List.of("blacklist:t%3A1%252", "blacklist:t%3A1%252:loaded")),
+                eq("p1"));
     }
 
     @Test
