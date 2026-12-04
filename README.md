@@ -198,7 +198,11 @@ PUT /api/v1/admin/limits
 
 > **鉴权说明**：当前未引入 Spring Security，上述接口**没有做角色隔离**
 > （质检员/法务/运营/项目经理的权限边界需由网关或 Security 配置实现）。
-> 接口只把 `operator` 记录到日志用于审计；无 Redis 时黑名单接口返回 503，而不是假装保存成功。
+> 接口把 `operator`（黑名单：请求体；阈值：`X-Operator` 头）写入审计记录。
+> 无 Redis 时黑名单接口返回 503，而不是假装保存成功。
+>
+> **持久化**：阈值落在 `precheck_limits_config`（启动时库优先于 yml，改完立即生效且跨重启保留）；
+> 名单变更追加到 `blacklist_change_log`，可用于事后复盘。
 
 ### 会话管理
 

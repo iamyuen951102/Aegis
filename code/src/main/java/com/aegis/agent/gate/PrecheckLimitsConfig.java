@@ -34,9 +34,15 @@ public class PrecheckLimitsConfig {
                 ZoneId.of(zone), failClosedOnError);
     }
 
-    /** 热更新的阈值持有者（管理端 PUT /api/v1/admin/limits 修改的是它） */
+    /**
+     * 热更新的阈值持有者：由 {@code PrecheckLimitsService} 初始化（库里有配置用库里的）。
+     *
+     * 放在这里而不是在 Service 里 @PostConstruct：保证任何判定路径拿到的 holder 都已就绪，
+     * 不会出现"上下文启动完成但阈值还没加载"的窗口。
+     */
     @Bean
-    public PrecheckLimitsHolder precheckLimitsHolder(PrecheckLimits precheckLimitsDefaults) {
-        return new PrecheckLimitsHolder(precheckLimitsDefaults);
+    public PrecheckLimitsHolder precheckLimitsHolder(PrecheckLimits precheckLimitsDefaults,
+                                                     com.aegis.infrastructure.admin.PrecheckLimitsRepository repository) {
+        return new com.aegis.infrastructure.admin.PrecheckLimitsService(repository, precheckLimitsDefaults).holder();
     }
 }

@@ -2,6 +2,7 @@ package com.aegis.api.admin;
 
 import com.aegis.agent.gate.PrecheckLimits;
 import com.aegis.agent.gate.PrecheckLimitsHolder;
+import com.aegis.infrastructure.admin.PrecheckLimitsService;
 import com.aegis.api.dto.PrecheckLimitsView;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -29,9 +30,11 @@ public class LimitsAdminController {
     private static final Logger log = LoggerFactory.getLogger(LimitsAdminController.class);
 
     private final PrecheckLimitsHolder holder;
+    private final PrecheckLimitsService service;
 
-    public LimitsAdminController(PrecheckLimitsHolder holder) {
+    public LimitsAdminController(PrecheckLimitsHolder holder, PrecheckLimitsService service) {
         this.holder = holder;
+        this.service = service;
     }
 
     @GetMapping
@@ -42,16 +45,18 @@ public class LimitsAdminController {
 
     @PutMapping
     @Operation(summary = "更新阈值（立即生效）")
-    public PrecheckLimitsView update(@Valid @RequestBody PrecheckLimitsView request) {
+    public PrecheckLimitsView update(@Valid @RequestBody PrecheckLimitsView request,
+                                     @org.springframework.web.bind.annotation.RequestHeader(
+                                             value = "X-Operator", required = false) String operator) {
         PrecheckLimits next = new PrecheckLimits(
                 request.caseDaily(), request.caseWindowHours(), request.caseWindowLimit(),
                 request.phoneDaily(), request.phoneWindowHours(), request.phoneWindowLimit(),
                 request.phoneMinIntervalMinutes(),
                 request.agentDaily(), request.agentWindowHours(), request.agentWindowLimit(),
                 ZoneId.of(request.zone()), Boolean.TRUE.equals(request.failClosedOnError()));
-        holder.update(next);
-        log.info("频次阈值已更新：{}", next);
-        return view(next);
+        PrecheckLimits applied = service.update(next, operator);
+        log.info("频次阈值已更新：{}", applied);
+        return view(applied);
     }
 
     private static PrecheckLimitsView view(PrecheckLimits limits) {

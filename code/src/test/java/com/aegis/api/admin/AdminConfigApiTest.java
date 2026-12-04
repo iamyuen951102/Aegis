@@ -45,15 +45,23 @@ class AdminConfigApiTest {
 
     @Test
     void limitsUpdateTakesEffectImmediately() {
-        PrecheckLimitsHolder holder = new PrecheckLimitsHolder(defaults());
-        LimitsAdminController controller = new LimitsAdminController(holder);
+        com.aegis.infrastructure.admin.PrecheckLimitsRepository repository =
+                mock(com.aegis.infrastructure.admin.PrecheckLimitsRepository.class);
+        when(repository.findById(com.aegis.infrastructure.admin.PrecheckLimitsEntity.SINGLETON_ID))
+                .thenReturn(java.util.Optional.empty());
+        when(repository.save(org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        com.aegis.infrastructure.admin.PrecheckLimitsService service =
+                new com.aegis.infrastructure.admin.PrecheckLimitsService(repository, defaults());
+        // 生产里 controller 用的就是 service 的 holder（同一个 Bean），这里保持一致
+        LimitsAdminController controller = new LimitsAdminController(service.holder(), service);
 
         assertEquals(2, controller.current().phoneDaily());
 
-        controller.update(view(5));
+        controller.update(view(5), "运营-李四");
 
         // 关键：下一次读取（也就是下一次 precheck）立刻看到新阈值，无需重启
-        assertEquals(5, holder.current().phoneDaily());
+        assertEquals(5, service.current().phoneDaily());
         assertEquals(5, controller.current().phoneDaily());
     }
 
@@ -61,7 +69,8 @@ class AdminConfigApiTest {
     void blacklistAddDelegatesAndReturnsCurrentList() {
         BlacklistCache cache = mock(BlacklistCache.class);
         when(cache.list("t1")).thenReturn(List.of("phone:13800000000"));
-        BlacklistAdminController controller = new BlacklistAdminController(provider(cache));
+        BlacklistAdminController controller = new BlacklistAdminController(provider(cache),
+                mock(com.aegis.infrastructure.admin.BlacklistChangeLogRepository.class));
 
         BlacklistView view = controller.add("t1",
                 new BlacklistMutationRequest(List.of("phone:13800000000"), "法务-张三"));
@@ -73,7 +82,8 @@ class AdminConfigApiTest {
 
     @Test
     void blacklistAdminReturns503WhenCapabilityNotConfigured() {
-        BlacklistAdminController controller = new BlacklistAdminController(provider(null));
+        BlacklistAdminController controller = new BlacklistAdminController(provider(null),
+                mock(com.aegis.infrastructure.admin.BlacklistChangeLogRepository.class));
 
         ResponseStatusException e = assertThrows(ResponseStatusException.class,
                 () -> controller.list("t1"));
@@ -84,7 +94,8 @@ class AdminConfigApiTest {
     void emptyListIsNotReportedAsLoaded() {
         BlacklistCache cache = mock(BlacklistCache.class);
         when(cache.list("t1")).thenReturn(List.of());
-        BlacklistAdminController controller = new BlacklistAdminController(provider(cache));
+        BlacklistAdminController controller = new BlacklistAdminController(provider(cache),
+                mock(com.aegis.infrastructure.admin.BlacklistChangeLogRepository.class));
 
         assertFalse(controller.list("t1").loaded(), "空名单不应显示为已加载（会误导运营以为配好了）");
     }

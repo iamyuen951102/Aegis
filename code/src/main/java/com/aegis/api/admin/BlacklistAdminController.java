@@ -2,6 +2,8 @@ package com.aegis.api.admin;
 
 import com.aegis.api.dto.BlacklistMutationRequest;
 import com.aegis.api.dto.BlacklistView;
+import com.aegis.infrastructure.admin.BlacklistChangeLogEntity;
+import com.aegis.infrastructure.admin.BlacklistChangeLogRepository;
 import com.aegis.infrastructure.cache.BlacklistCache;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -37,9 +39,12 @@ public class BlacklistAdminController {
     private static final Logger log = LoggerFactory.getLogger(BlacklistAdminController.class);
 
     private final ObjectProvider<BlacklistCache> cacheProvider;
+    private final BlacklistChangeLogRepository changeLog;
 
-    public BlacklistAdminController(ObjectProvider<BlacklistCache> cacheProvider) {
+    public BlacklistAdminController(ObjectProvider<BlacklistCache> cacheProvider,
+                                    BlacklistChangeLogRepository changeLog) {
         this.cacheProvider = cacheProvider;
+        this.changeLog = changeLog;
     }
 
     @PostMapping("/{tenantId}")
@@ -48,6 +53,7 @@ public class BlacklistAdminController {
                              @Valid @RequestBody BlacklistMutationRequest request) {
         BlacklistCache cache = requireCache();
         cache.add(tenantId, request.subjects());
+        record(tenantId, request, BlacklistChangeLogEntity.Action.ADD);
         log.info("黑名单加入：tenant={} count={} operator={}", tenantId,
                 request.subjects().size(), request.operator());
         return view(cache, tenantId);
@@ -59,6 +65,7 @@ public class BlacklistAdminController {
                                 @Valid @RequestBody BlacklistMutationRequest request) {
         BlacklistCache cache = requireCache();
         cache.remove(tenantId, request.subjects());
+        record(tenantId, request, BlacklistChangeLogEntity.Action.REMOVE);
         log.info("黑名单移除：tenant={} count={} operator={}", tenantId,
                 request.subjects().size(), request.operator());
         return view(cache, tenantId);
@@ -68,6 +75,18 @@ public class BlacklistAdminController {
     @Operation(summary = "查看当前名单")
     public BlacklistView list(@PathVariable String tenantId) {
         return view(requireCache(), tenantId);
+    }
+
+    /** 只追加不修改：Redis 里的名单没有历史，复盘"谁在什么时候改了什么"只能靠这张表 */
+    private void record(String tenantId, BlacklistMutationRequest request,
+                        BlacklistChangeLogEntity.Action action) {
+        String operator = request.operator() == null || request.operator().isBlank()
+                ? "unknown"
+                : request.operator().trim();
+        changeLog.saveAll(request.subjects().stream()
+                .filter(subject -> subject != null && !subject.isBlank())
+                .map(subject -> new BlacklistChangeLogEntity(tenantId, subject.trim(), action, operator))
+                .toList());
     }
 
     private BlacklistView view(BlacklistCache cache, String tenantId) {
