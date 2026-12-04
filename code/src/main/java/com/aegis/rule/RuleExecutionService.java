@@ -62,6 +62,20 @@ public final class RuleExecutionService {
     }
 
     /**
+     * 校验版本已注册（提交期 fail-fast）
+     *
+     * 批量/异步任务的调用方（如事后质检）应在**提交时**校验版本：
+     * 否则未知版本会变成"每一通会话都失败"，把配置错误伪装成数据问题。
+     * 调用约定：必须在**提交线程内同步调用**（不要在异步闭包里延迟校验），
+     * 这样异常才能映射成 4xx 而不是一个"跑完才发现全失败"的任务。
+     *
+     * @throws IllegalStateException 版本未在目录中注册
+     */
+    public void requireVersion(String ruleVersion) {
+        catalog.require(Objects.requireNonNull(ruleVersion, "ruleVersion cannot be null"));
+    }
+
+    /**
      * 用指定规则版本判定（会话级版本固化入口）
      *
      * @throws IllegalStateException 版本未在目录中注册

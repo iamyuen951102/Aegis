@@ -106,6 +106,13 @@ aegis:
       enabled: true
       llm-timeout-seconds: 3
 
+    # 事后质检（批量规则扫描，接口异步返回 jobId）
+    audit:
+      # 单批最多会话数：超过由调用方拆分批次（防止一次请求打满内存）
+      max-sessions: 500
+      # 报告驻留内存的任务数上限；超限按完成时间淘汰（未完成的不淘汰）
+      max-retained-jobs: 100
+
   # LLM配置
   llm:
     provider: openai  # openai / anthropic / local

@@ -1,0 +1,54 @@
+package com.aegis.api;
+
+import com.aegis.agent.audit.AuditJob;
+import com.aegis.agent.audit.AuditService;
+import com.aegis.api.dto.AuditJobResponse;
+import com.aegis.api.dto.AuditSubmitRequest;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+/**
+ * 事后质检接口
+ *
+ * 提交是**异步**的（202 + jobId）：一批 500 通电话的质检可能持续数秒，
+ * 同步接口会把调用方（通常是离线任务）挂死。查询接口返回不可变快照，
+ * 可直接用于报告落盘/前端轮询。
+ *
+ * 报告当前只驻留内存（进程重启即丢），落库与导出列入遗留。
+ */
+@RestController
+@RequestMapping("/api/v1/audit")
+@Tag(name = "Audit", description = "事后质检：批量规则扫描与审计报告")
+public class AuditController {
+
+    private final AuditService auditService;
+
+    public AuditController(AuditService auditService) {
+        this.auditService = auditService;
+    }
+
+    @PostMapping
+    @Operation(summary = "提交批量质检", description = "异步执行，返回 jobId；用 GET /audit/{jobId} 轮询结果")
+    public ResponseEntity<AuditJobResponse> submit(@Valid @RequestBody AuditSubmitRequest request) {
+        AuditJob job = auditService.submit(request.toCommand());
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(AuditJobResponse.from(job));
+    }
+
+    @GetMapping("/{jobId}")
+    @Operation(summary = "查询质检报告", description = "PENDING/RUNNING 时 results 可能不完整；COMPLETED 后稳定")
+    public AuditJobResponse find(@PathVariable String jobId) {
+        return auditService.find(jobId)
+                .map(AuditJobResponse::from)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "audit job not found"));
+    }
+}
