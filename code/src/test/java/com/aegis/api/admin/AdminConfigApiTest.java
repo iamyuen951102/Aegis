@@ -1,0 +1,91 @@
+package com.aegis.api.admin;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.aegis.agent.gate.PrecheckLimits;
+import com.aegis.agent.gate.PrecheckLimitsHolder;
+import com.aegis.api.dto.BlacklistMutationRequest;
+import com.aegis.api.dto.BlacklistView;
+import com.aegis.api.dto.PrecheckLimitsView;
+import com.aegis.infrastructure.cache.BlacklistCache;
+import java.time.ZoneId;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+
+/**
+ * 管理端配置接口：实时生效 + 能力缺失时明确报错（不假装成功）
+ */
+class AdminConfigApiTest {
+
+    private static PrecheckLimits defaults() {
+        return new PrecheckLimits(3, 3, 2, 2, 3, 1, 120, 60, 1, 12,
+                ZoneId.of("Asia/Shanghai"), true);
+    }
+
+    private static PrecheckLimitsView view(int phoneDaily) {
+        return new PrecheckLimitsView(3, 3, 2, phoneDaily, 3, 1, 120, 60, 1, 12,
+                "Asia/Shanghai", true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ObjectProvider<BlacklistCache> provider(BlacklistCache cache) {
+        ObjectProvider<BlacklistCache> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(cache);
+        return provider;
+    }
+
+    @Test
+    void limitsUpdateTakesEffectImmediately() {
+        PrecheckLimitsHolder holder = new PrecheckLimitsHolder(defaults());
+        LimitsAdminController controller = new LimitsAdminController(holder);
+
+        assertEquals(2, controller.current().phoneDaily());
+
+        controller.update(view(5));
+
+        // 关键：下一次读取（也就是下一次 precheck）立刻看到新阈值，无需重启
+        assertEquals(5, holder.current().phoneDaily());
+        assertEquals(5, controller.current().phoneDaily());
+    }
+
+    @Test
+    void blacklistAddDelegatesAndReturnsCurrentList() {
+        BlacklistCache cache = mock(BlacklistCache.class);
+        when(cache.list("t1")).thenReturn(List.of("phone:13800000000"));
+        BlacklistAdminController controller = new BlacklistAdminController(provider(cache));
+
+        BlacklistView view = controller.add("t1",
+                new BlacklistMutationRequest(List.of("phone:13800000000"), "法务-张三"));
+
+        verify(cache).add("t1", List.of("phone:13800000000"));
+        assertEquals(1, view.count());
+        assertTrue(view.subjects().contains("phone:13800000000"));
+    }
+
+    @Test
+    void blacklistAdminReturns503WhenCapabilityNotConfigured() {
+        BlacklistAdminController controller = new BlacklistAdminController(provider(null));
+
+        ResponseStatusException e = assertThrows(ResponseStatusException.class,
+                () -> controller.list("t1"));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, e.getStatusCode());
+    }
+
+    @Test
+    void emptyListIsNotReportedAsLoaded() {
+        BlacklistCache cache = mock(BlacklistCache.class);
+        when(cache.list("t1")).thenReturn(List.of());
+        BlacklistAdminController controller = new BlacklistAdminController(provider(cache));
+
+        assertFalse(controller.list("t1").loaded(), "空名单不应显示为已加载（会误导运营以为配好了）");
+    }
+}

@@ -105,6 +105,31 @@ class RedisBlacklistStore implements BlacklistStore {
     }
 
     @Override
+    public void add(String tenantId, Collection<String> subjectIds) {
+        if (subjectIds.isEmpty()) {
+            return;
+        }
+        redis.opsForSet().add(memberKey(tenantId), subjectIds.toArray(String[]::new));
+        // 增量写入也要保证"已加载"标记存在，否则查询会因为标记缺失返回 UNKNOWN（fail-closed）
+        redis.opsForValue().set(loadedKey(tenantId), "1", java.time.Duration.ofSeconds(ttlSeconds));
+        redis.expire(memberKey(tenantId), java.time.Duration.ofSeconds(ttlSeconds));
+    }
+
+    @Override
+    public void remove(String tenantId, Collection<String> subjectIds) {
+        if (subjectIds.isEmpty()) {
+            return;
+        }
+        redis.opsForSet().remove(memberKey(tenantId), subjectIds.toArray());
+    }
+
+    @Override
+    public Collection<String> members(String tenantId) {
+        java.util.Set<String> members = redis.opsForSet().members(memberKey(tenantId));
+        return members == null ? java.util.Set.of() : members;
+    }
+
+    @Override
     public void delete(String tenantId) {
         redis.delete(List.of(memberKey(tenantId), loadedKey(tenantId), stagingKey(tenantId)));
     }

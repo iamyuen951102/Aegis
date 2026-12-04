@@ -1,0 +1,87 @@
+package com.aegis.api.admin;
+
+import com.aegis.api.dto.BlacklistMutationRequest;
+import com.aegis.api.dto.BlacklistView;
+import com.aegis.infrastructure.cache.BlacklistCache;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+/**
+ * 黑名单管理（质检员 / 法务 / 运营 / 项目经理）
+ *
+ * 实时生效：写入后立即失效该租户的 L1 缓存，下一次事前判定即按新名单执行。
+ *
+ * 授权说明：当前**没有**做鉴权（项目未引入 Spring Security），角色控制应由网关或
+ * 后续的 Security 配置完成；本接口只记录 operator 到日志，便于事后审计。
+ * 这一点在 README 与实施日志中已明确标注，不假装是"已鉴权"接口。
+ */
+@RestController
+@RequestMapping("/api/v1/admin/blacklist")
+@Tag(name = "黑名单管理", description = "名单增删查（实时生效）")
+public class BlacklistAdminController {
+
+    private static final Logger log = LoggerFactory.getLogger(BlacklistAdminController.class);
+
+    private final ObjectProvider<BlacklistCache> cacheProvider;
+
+    public BlacklistAdminController(ObjectProvider<BlacklistCache> cacheProvider) {
+        this.cacheProvider = cacheProvider;
+    }
+
+    @PostMapping("/{tenantId}")
+    @Operation(summary = "增量加入名单")
+    public BlacklistView add(@PathVariable String tenantId,
+                             @Valid @RequestBody BlacklistMutationRequest request) {
+        BlacklistCache cache = requireCache();
+        cache.add(tenantId, request.subjects());
+        log.info("黑名单加入：tenant={} count={} operator={}", tenantId,
+                request.subjects().size(), request.operator());
+        return view(cache, tenantId);
+    }
+
+    @DeleteMapping("/{tenantId}")
+    @Operation(summary = "从名单移除")
+    public BlacklistView remove(@PathVariable String tenantId,
+                                @Valid @RequestBody BlacklistMutationRequest request) {
+        BlacklistCache cache = requireCache();
+        cache.remove(tenantId, request.subjects());
+        log.info("黑名单移除：tenant={} count={} operator={}", tenantId,
+                request.subjects().size(), request.operator());
+        return view(cache, tenantId);
+    }
+
+    @GetMapping("/{tenantId}")
+    @Operation(summary = "查看当前名单")
+    public BlacklistView list(@PathVariable String tenantId) {
+        return view(requireCache(), tenantId);
+    }
+
+    private BlacklistView view(BlacklistCache cache, String tenantId) {
+        List<String> subjects = List.copyOf(cache.list(tenantId));
+        return new BlacklistView(tenantId, subjects, subjects.size(), !subjects.isEmpty());
+    }
+
+    /** 无 Redis（未部署该能力）时返回 503，而不是"假装配置成功" */
+    private BlacklistCache requireCache() {
+        BlacklistCache cache = cacheProvider.getIfAvailable();
+        if (cache == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "blacklist capability is not configured (Redis required)");
+        }
+        return cache;
+    }
+}

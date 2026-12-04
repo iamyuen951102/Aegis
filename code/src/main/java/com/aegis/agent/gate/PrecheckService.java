@@ -42,7 +42,7 @@ public class PrecheckService {
     private final ObjectProvider<BlacklistCache> blacklistCache;
     private final ObjectProvider<FrequencyLimiter> frequencyLimiter;
     private final ObjectProvider<CallCooldown> callCooldown;
-    private final PrecheckLimits limits;
+    private final PrecheckLimitsHolder limitsHolder;
 
     @Autowired
     public PrecheckService(
@@ -53,7 +53,7 @@ public class PrecheckService {
             ObjectProvider<BlacklistCache> blacklistCache,
             ObjectProvider<FrequencyLimiter> frequencyLimiter,
             ObjectProvider<CallCooldown> callCooldown,
-            PrecheckLimits limits) {
+            PrecheckLimitsHolder limitsHolder) {
         this.gateAgent = gateAgent;
         this.ledgerService = ledgerService;
         this.ledgerEnabled = ledgerEnabled;
@@ -61,14 +61,14 @@ public class PrecheckService {
         this.blacklistCache = blacklistCache;
         this.frequencyLimiter = frequencyLimiter;
         this.callCooldown = callCooldown;
-        this.limits = limits;
+        this.limitsHolder = limitsHolder;
     }
 
     /** 轻量装配（单测用）：不接指标注册表 */
     public PrecheckService(GateAgent gateAgent, DecisionLedgerService ledgerService, boolean ledgerEnabled) {
         this(gateAgent, ledgerService, ledgerEnabled, AegisMetrics.noop(), null, null, null,
-                new PrecheckLimits(3, 3, 2, 2, 3, 1, 120, 60, 1, 12,
-                        java.time.ZoneId.of("Asia/Shanghai"), true));
+                new PrecheckLimitsHolder(new PrecheckLimits(3, 3, 2, 2, 3, 1, 120, 60, 1, 12,
+                        java.time.ZoneId.of("Asia/Shanghai"), true)));
     }
 
     public GateDecision precheck(PrecheckCommand command) {
@@ -154,20 +154,21 @@ public class PrecheckService {
      * 频次失守直接导致高频骚扰与客诉；如需改成放行，显式置 false。
      */
     private boolean isFrequencyExceeded(PrecheckCommand command) {
+        PrecheckLimits limits = limitsHolder.current();
         boolean exceeded = false;
         if (frequencyLimiter != null) {
             FrequencyLimiter limiter = frequencyLimiter.getIfAvailable();
             if (limiter != null) {
                 ZonedDateTime now = ZonedDateTime.now(limits.zone());
                 // 案件维度：同一债务人可能有多个案件，案件维度只约束"这一案"
-                exceeded |= exceeded(limiter, command, "case", "case:" + command.caseId(), now,
+                exceeded |= exceeded(limiter, command, limits, "case", "case:" + command.caseId(), now,
                         limits.caseDaily(), limits.caseWindowHours(), limits.caseWindowLimit());
                 if (hasText(command.phone())) {
-                    exceeded |= exceeded(limiter, command, "phone", "phone:" + command.phone().trim(), now,
+                    exceeded |= exceeded(limiter, command, limits, "phone", "phone:" + command.phone().trim(), now,
                             limits.phoneDaily(), limits.phoneWindowHours(), limits.phoneWindowLimit());
                 }
                 if (hasText(command.agentId())) {
-                    exceeded |= exceeded(limiter, command, "agent", "agent:" + command.agentId().trim(), now,
+                    exceeded |= exceeded(limiter, command, limits, "agent", "agent:" + command.agentId().trim(), now,
                             limits.agentDaily(), limits.agentWindowHours(), limits.agentWindowLimit());
                 }
             }
@@ -185,7 +186,8 @@ public class PrecheckService {
     /**
      * 单维度判定：自然日 N 次 + 每 M 小时 K 次；存储降级时按配置决定是否拦截
      */
-    private boolean exceeded(FrequencyLimiter limiter, PrecheckCommand command, String dimension,
+    private boolean exceeded(FrequencyLimiter limiter, PrecheckCommand command, PrecheckLimits limits,
+                             String dimension,
                              String subject, ZonedDateTime now, int dailyLimit, int windowHours,
                              int windowLimit) {
         List<FrequencyRule> rules = List.of(

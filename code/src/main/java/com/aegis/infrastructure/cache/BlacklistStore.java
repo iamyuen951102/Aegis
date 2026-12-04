@@ -25,6 +25,15 @@ interface BlacklistStore {
      */
     void replace(String tenantId, Collection<String> subjectIds);
 
+    /** 增量加入（集合不存在时创建，并确保 loaded 标记与 TTL 存在） */
+    void add(String tenantId, Collection<String> subjectIds);
+
+    /** 增量移除 */
+    void remove(String tenantId, Collection<String> subjectIds);
+
+    /** 当前成员（未加载返回空集合） */
+    Collection<String> members(String tenantId);
+
     /** 删除该租户名单（名单整体撤销后回到 UNKNOWN，直到下次预加载） */
     void delete(String tenantId);
 }

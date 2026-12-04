@@ -233,6 +233,30 @@ class CaffeineRedisBlacklistCacheTest {
         }
 
         @Override
+        public void add(String tenantId, Collection<String> subjectIds) {
+            if (fail) {
+                throw new IllegalStateException("redis down");
+            }
+            sets.computeIfAbsent(tenantId, ignored -> new LinkedHashSet<>()).addAll(subjectIds);
+        }
+
+        @Override
+        public void remove(String tenantId, Collection<String> subjectIds) {
+            if (fail) {
+                throw new IllegalStateException("redis down");
+            }
+            Set<String> set = sets.get(tenantId);
+            if (set != null) {
+                set.removeAll(subjectIds);
+            }
+        }
+
+        @Override
+        public Collection<String> members(String tenantId) {
+            return sets.getOrDefault(tenantId, Set.of());
+        }
+
+        @Override
         public void delete(String tenantId) {
             if (fail) {
                 throw new IllegalStateException("redis down");

@@ -179,6 +179,27 @@ Content-Type: application/json
 ```
 
 
+### 配置管理（实时生效）
+
+```bash
+# 黑名单：按维度增删查（case:/name:/phone: 前缀），写入后立即影响事前判定
+POST   /api/v1/admin/blacklist/{tenantId}   { "subjects": ["phone:13800000000"], "operator": "法务-张三" }
+DELETE /api/v1/admin/blacklist/{tenantId}   { "subjects": ["phone:13800000000"], "operator": "法务-张三" }
+GET    /api/v1/admin/blacklist/{tenantId}
+
+# 频次阈值：读取 / 热更新（案件/号码/坐席三档，日 + 窗口 + 号码冷却）
+GET /api/v1/admin/limits
+PUT /api/v1/admin/limits
+{ "caseDaily": 3, "caseWindowHours": 3, "caseWindowLimit": 2,
+  "phoneDaily": 2, "phoneWindowHours": 3, "phoneWindowLimit": 1, "phoneMinIntervalMinutes": 120,
+  "agentDaily": 60, "agentWindowHours": 1, "agentWindowLimit": 12,
+  "zone": "Asia/Shanghai", "failClosedOnError": true }
+```
+
+> **鉴权说明**：当前未引入 Spring Security，上述接口**没有做角色隔离**
+> （质检员/法务/运营/项目经理的权限边界需由网关或 Security 配置实现）。
+> 接口只把 `operator` 记录到日志用于审计；无 Redis 时黑名单接口返回 503，而不是假装保存成功。
+
 ### 会话管理
 
 ```bash

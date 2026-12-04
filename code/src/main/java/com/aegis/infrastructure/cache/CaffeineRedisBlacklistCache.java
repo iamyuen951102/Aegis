@@ -123,15 +123,8 @@ class CaffeineRedisBlacklistCache implements BlacklistCache {
     public void preload(String tenantId, Collection<String> subjectIds) {
         String id = requireText(tenantId, "tenantId");
         Objects.requireNonNull(subjectIds, "subjectIds cannot be null");
-        Set<String> cleaned = new LinkedHashSet<>();
-        int dropped = 0;
-        for (String subjectId : subjectIds) {
-            if (subjectId == null || subjectId.isBlank()) {
-                dropped++;
-            } else {
-                cleaned.add(subjectId.trim());
-            }
-        }
+        Set<String> cleaned = clean(subjectIds);
+        int dropped = subjectIds.size() - cleaned.size();
         if (dropped > 0) {
             // 红线数据的写路径不做静默丢弃：留下痕迹，便于核对上游数据质量
             log.warn("黑名单预加载丢弃空主体：tenant={} dropped={}", id, dropped);
@@ -140,6 +133,39 @@ class CaffeineRedisBlacklistCache implements BlacklistCache {
         generationOf(id).incrementAndGet();
         evictTenant(id);
         log.info("黑名单预加载完成：tenant={} subjects={}", id, cleaned.size());
+    }
+
+    @Override
+    public void add(String tenantId, Collection<String> subjectIds) {
+        String id = requireText(tenantId, "tenantId");
+        Set<String> cleaned = clean(subjectIds);
+        if (cleaned.isEmpty()) {
+            return;
+        }
+        store.add(id, cleaned);
+        // 立即失效该租户 L1：否则刚拉黑的号码最长还会按 CLEAR 放行一个 CLEAR-TTL
+        generationOf(id).incrementAndGet();
+        evictTenant(id);
+        log.info("黑名单增量加入：tenant={} added={} operator={}", id, cleaned.size(),
+                "unknown");
+    }
+
+    @Override
+    public void remove(String tenantId, Collection<String> subjectIds) {
+        String id = requireText(tenantId, "tenantId");
+        Set<String> cleaned = clean(subjectIds);
+        if (cleaned.isEmpty()) {
+            return;
+        }
+        store.remove(id, cleaned);
+        generationOf(id).incrementAndGet();
+        evictTenant(id);
+        log.info("黑名单移除：tenant={} removed={}", id, cleaned.size());
+    }
+
+    @Override
+    public Collection<String> list(String tenantId) {
+        return store.members(requireText(tenantId, "tenantId"));
     }
 
     @Override
@@ -169,6 +195,18 @@ class CaffeineRedisBlacklistCache implements BlacklistCache {
     /** CLEAR 用更短的 TTL：多实例下缩短"刚拉黑仍被放行"的窗口 */
     private long ttlNanosFor(BlacklistState state) {
         return state == BlacklistState.CLEAR ? clearTtlNanos : blockedTtlNanos;
+    }
+
+    /** 去空白、去重（写路径对空值的处理见 preload 的告警） */
+    private static Set<String> clean(Collection<String> subjectIds) {
+        Objects.requireNonNull(subjectIds, "subjectIds cannot be null");
+        Set<String> cleaned = new LinkedHashSet<>();
+        for (String subjectId : subjectIds) {
+            if (subjectId != null && !subjectId.isBlank()) {
+                cleaned.add(subjectId.trim());
+            }
+        }
+        return cleaned;
     }
 
     private AtomicLong generationOf(String tenantId) {

@@ -39,6 +39,20 @@ public interface BlacklistCache {
     /** 失效该租户的一级缓存与二级集合（名单整体撤销/误加载时使用） */
     void invalidate(String tenantId);
 
+    /**
+     * 增量加入名单（管理端实时生效）
+     *
+     * 与 {@link #preload} 的区别：preload 是**全量替换**（适合批量导入），
+     * 本方法只增不删，写入后立刻失效该租户的 L1，下一次判定即生效。
+     */
+    void add(String tenantId, Collection<String> subjectIds);
+
+    /** 从名单移除（同样立即失效 L1） */
+    void remove(String tenantId, Collection<String> subjectIds);
+
+    /** 当前名单（供管理端核对；空名单返回空集合，未加载返回空集合） */
+    Collection<String> list(String tenantId);
+
     /** 命中统计（用于验收"命中率 > 95%"） */
     BlacklistStats stats();
 }

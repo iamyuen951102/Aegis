@@ -15,7 +15,7 @@ import org.springframework.context.annotation.Configuration;
 public class PrecheckLimitsConfig {
 
     @Bean
-    public PrecheckLimits precheckLimits(
+    public PrecheckLimits precheckLimitsDefaults(
             @Value("${aegis.limiter.precheck.case.daily-limit:3}") int caseDaily,
             @Value("${aegis.limiter.precheck.case.window-hours:3}") int caseWindowHours,
             @Value("${aegis.limiter.precheck.case.window-limit:2}") int caseWindowLimit,
@@ -32,5 +32,11 @@ public class PrecheckLimitsConfig {
                 phoneDaily, phoneWindowHours, phoneWindowLimit, phoneMinIntervalMinutes,
                 agentDaily, agentWindowHours, agentWindowLimit,
                 ZoneId.of(zone), failClosedOnError);
+    }
+
+    /** 热更新的阈值持有者（管理端 PUT /api/v1/admin/limits 修改的是它） */
+    @Bean
+    public PrecheckLimitsHolder precheckLimitsHolder(PrecheckLimits precheckLimitsDefaults) {
+        return new PrecheckLimitsHolder(precheckLimitsDefaults);
     }
 }

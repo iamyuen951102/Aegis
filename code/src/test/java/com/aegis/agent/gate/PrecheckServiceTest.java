@@ -83,8 +83,8 @@ class PrecheckServiceTest {
         return provider;
     }
 
-    private static final PrecheckLimits LIMITS = new PrecheckLimits(
-            3, 3, 2, 2, 3, 1, 120, 60, 1, 12, java.time.ZoneId.of("Asia/Shanghai"), true);
+    private static final PrecheckLimitsHolder LIMITS = new PrecheckLimitsHolder(new PrecheckLimits(
+            3, 3, 2, 2, 3, 1, 120, 60, 1, 12, java.time.ZoneId.of("Asia/Shanghai"), true));
 
     private PrecheckService service(ObjectProvider<BlacklistCache> cacheProvider) {
         return new PrecheckService(gateAgent, ledger, false,
