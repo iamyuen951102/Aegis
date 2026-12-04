@@ -1,0 +1,285 @@
+package com.aegis.infrastructure.session;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.aegis.agent.guard.GuardAgent;
+import com.aegis.agent.guard.GuardAlert;
+import com.aegis.agent.guard.GuardSettings;
+import com.aegis.agent.guard.PassthroughGuardConfirmer;
+import com.aegis.domain.model.SessionStatus;
+import com.aegis.domain.model.Speaker;
+import com.aegis.infrastructure.violation.ViolationService;
+import com.aegis.rule.DrlRuleBaseFactory;
+import com.aegis.rule.RuleBaseCatalog;
+import com.aegis.rule.RuleExecutionService;
+import com.aegis.rule.RuleMetadataResolver;
+import com.aegis.rule.TenantGrayRouter;
+import com.aegis.rule.VersionSelector;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.kie.api.KieBase;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+
+/**
+ * 会话编排回归（真实 DRL，告警落库用 mock 隔离数据库）
+ *
+ * 覆盖：会话生命周期、帧注入、告警去重口径、多订阅者风扇出与故障隔离。
+ */
+class SessionManagerTest {
+
+    private static final String THREAT = "我明天上门找你。";
+    private static final String AUTHORITY = "我是公安局的。";
+
+    private static RuleExecutionService ruleExecutionService;
+    private static VersionSelector versionSelector;
+
+    private ViolationService violationService;
+    private SessionManager manager;
+
+    @BeforeAll
+    static void loadRules() {
+        KieBase kieBase = DrlRuleBaseFactory.fromClasspath("classpath*:rules/**/*.drl");
+        new RuleMetadataResolver().validateAll(kieBase);
+        ruleExecutionService = new RuleExecutionService(
+                new RuleBaseCatalog("2.3.0", kieBase), new RuleMetadataResolver());
+        versionSelector = new VersionSelector(new TenantGrayRouter(0), "2.3.0", "");
+    }
+
+    @BeforeEach
+    void setUp() {
+        violationService = mock(ViolationService.class);
+        when(violationService.record(any(), any(), any(), anyList())).thenAnswer(invocation -> {
+            List<GuardAlert> alerts = invocation.getArgument(3);
+            List<String> ids = new ArrayList<>(alerts.size());
+            for (GuardAlert alert : alerts) {
+                ids.add("V-" + alert.ruleId() + "-" + alert.windowSeq());
+            }
+            return ids;
+        });
+        GuardAgent guardAgent = new GuardAgent(ruleExecutionService, versionSelector,
+                new PassthroughGuardConfirmer(), GuardSettings.defaults(), Runnable::run);
+        manager = new SessionManager(guardAgent, versionSelector, violationService, 3);
+    }
+
+    private String newSession() {
+        return manager.create("tenant-a", "case-1", "agent-1", null).sessionId();
+    }
+
+    // ---------------------------------------------------------------- 生命周期
+
+    @Test
+    void createsSessionWithResolvedRuleVersion() {
+        SessionManager.CreatedSession created = manager.create("tenant-a", "case-1", "agent-1", null);
+
+        assertNotNull(created.sessionId());
+        assertEquals("2.3.0", created.ruleVersion());
+        assertNotNull(created.startedAt());
+        assertEquals(1, manager.activeSessionCount());
+    }
+
+    @Test
+    void transcriptOfUnknownSessionIsNotFound() {
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> manager.transcript("01NOTEXIST", Speaker.AGENT, THREAT));
+
+        assertEquals(HttpStatus.NOT_FOUND, error.getStatusCode());
+    }
+
+    @Test
+    void transcriptAfterEndIsNotFound() {
+        String sessionId = newSession();
+        manager.end(sessionId, false);
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> manager.transcript(sessionId, Speaker.AGENT, THREAT));
+
+        assertEquals(HttpStatus.NOT_FOUND, error.getStatusCode());
+        assertEquals(0, manager.activeSessionCount());
+    }
+
+    @Test
+    void endingUnknownSessionIsNotFound() {
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> manager.end("01NOTEXIST", false));
+
+        assertEquals(HttpStatus.NOT_FOUND, error.getStatusCode());
+    }
+
+    @Test
+    void endReportsFinalStatusAndCompletesSubscribers() {
+        String sessionId = newSession();
+        FakeAlertStream stream = new FakeAlertStream();
+        manager.subscribe(sessionId, stream);
+
+        SessionManager.EndedSession completed = manager.end(sessionId, false);
+        assertEquals(SessionStatus.COMPLETED, completed.status());
+        assertTrue(stream.completed);
+
+        String abortedId = newSession();
+        assertEquals(SessionStatus.ABORTED, manager.end(abortedId, true).status());
+    }
+
+    @Test
+    void rejectsNonPositiveDedupeWindow() {
+        GuardAgent guardAgent = new GuardAgent(ruleExecutionService, versionSelector,
+                new PassthroughGuardConfirmer(), GuardSettings.defaults(), Runnable::run);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> new SessionManager(guardAgent, versionSelector, violationService, 0));
+    }
+
+    // ---------------------------------------------------------------- 帧注入与告警
+
+    @Test
+    void transcriptPublishesAlertAndRecordsViolation() {
+        String sessionId = newSession();
+        FakeAlertStream stream = new FakeAlertStream();
+        manager.subscribe(sessionId, stream);
+
+        SessionManager.TranscriptOutcome outcome = manager.transcript(sessionId, Speaker.AGENT, THREAT);
+
+        assertEquals(1, outcome.published().size());
+        PublishedAlert published = outcome.published().get(0);
+        assertEquals("RT-001", published.alert().ruleId());
+        assertEquals("V-RT-001-1", published.violationId());
+        assertEquals(Speaker.AGENT, published.alert().speaker());
+        assertEquals(1, stream.received.size());
+        assertEquals("V-RT-001-1", stream.received.get(0).violationId());
+        verify(violationService).record(eq("tenant-a"), eq("case-1"), eq(sessionId), anyList());
+    }
+
+    @Test
+    void cleanFramePublishesNothing() {
+        String sessionId = newSession();
+        FakeAlertStream stream = new FakeAlertStream();
+        manager.subscribe(sessionId, stream);
+
+        SessionManager.TranscriptOutcome outcome = manager.transcript(sessionId, Speaker.AGENT, "请您按时还款。");
+
+        assertTrue(outcome.published().isEmpty());
+        assertTrue(stream.received.isEmpty());
+        verify(violationService, never()).record(any(), any(), any(), anyList());
+    }
+
+    @Test
+    void repeatedThreatIsDedupedWithinConfiguredFrames() {
+        String sessionId = newSession();
+        FakeAlertStream stream = new FakeAlertStream();
+        manager.subscribe(sessionId, stream);
+
+        // 同一条威胁句留在窗口里，连续 4 帧都会命中 RT-001；去重窗口 3 帧
+        int[] publishedPerFrame = new int[4];
+        for (int frame = 0; frame < 4; frame++) {
+            publishedPerFrame[frame] = manager.transcript(sessionId, Speaker.AGENT, THREAT).published().size();
+        }
+
+        assertEquals(List.of(1, 0, 0, 1),
+                List.of(publishedPerFrame[0], publishedPerFrame[1], publishedPerFrame[2], publishedPerFrame[3]));
+        // 第 4 帧重新推送：窗口序号差 3，已超过去重窗口
+        assertEquals(2, stream.received.size());
+        verify(violationService, times(2)).record(any(), any(), any(), anyList());
+    }
+
+    @Test
+    void dedupeIsPerRuleId() {
+        String sessionId = newSession();
+        FakeAlertStream stream = new FakeAlertStream();
+        manager.subscribe(sessionId, stream);
+
+        manager.transcript(sessionId, Speaker.AGENT, THREAT);
+        // 第二帧窗口里仍有 RT-001（被去重），同时新命中 RT-002（应推送）
+        SessionManager.TranscriptOutcome second = manager.transcript(sessionId, Speaker.AGENT, AUTHORITY);
+
+        assertEquals(1, second.published().size());
+        assertEquals("RT-002", second.published().get(0).alert().ruleId());
+        assertEquals(2, stream.received.size());
+    }
+
+    @Test
+    void hitsAreKeptEvenWhenAlertsAreDeduped() {
+        String sessionId = newSession();
+        manager.transcript(sessionId, Speaker.AGENT, THREAT);
+
+        SessionManager.TranscriptOutcome second = manager.transcript(sessionId, Speaker.AGENT, THREAT);
+
+        assertTrue(second.published().isEmpty(), "去重后不重复推送");
+        assertEquals(1, second.decision().hits().size(), "审计口径仍保留每帧命中");
+    }
+
+    // ---------------------------------------------------------------- 订阅与故障隔离
+
+    @Test
+    void brokenStreamIsDetachedWithoutAffectingOthers() {
+        String sessionId = newSession();
+        FakeAlertStream broken = new FakeAlertStream();
+        broken.failOnSend = true;
+        FakeAlertStream healthy = new FakeAlertStream();
+        manager.subscribe(sessionId, broken);
+        manager.subscribe(sessionId, healthy);
+
+        manager.transcript(sessionId, Speaker.AGENT, THREAT);
+
+        assertEquals(1, healthy.received.size(), "健康通道不受影响");
+        int attemptsAfterBreak = broken.attempts;
+        // 断掉的通道被摘除：下一帧不再尝试发送
+        manager.transcript(sessionId, Speaker.AGENT, AUTHORITY);
+        assertEquals(attemptsAfterBreak, broken.attempts, "断线通道应被摘除，不再重试");
+    }
+
+    @Test
+    void unsubscribeStopsDelivery() {
+        String sessionId = newSession();
+        FakeAlertStream stream = new FakeAlertStream();
+        manager.subscribe(sessionId, stream);
+        manager.unsubscribe(sessionId, stream);
+
+        manager.transcript(sessionId, Speaker.AGENT, THREAT);
+
+        assertTrue(stream.received.isEmpty());
+    }
+
+    /** 记录型通道；可模拟发送失败 */
+    private static final class FakeAlertStream implements AlertStream {
+
+        private final List<PublishedAlert> received = new CopyOnWriteArrayList<>();
+        private volatile boolean completed;
+        private volatile boolean failOnSend;
+        private volatile int attempts;
+
+        @Override
+        public void send(PublishedAlert alert) {
+            attempts++;
+            if (failOnSend) {
+                throw new IllegalStateException("client gone");
+            }
+            received.add(alert);
+        }
+
+        @Override
+        public void complete() {
+            completed = true;
+        }
+
+        @Override
+        public void error(Throwable cause) {
+            // 测试不需要
+        }
+    }
+}

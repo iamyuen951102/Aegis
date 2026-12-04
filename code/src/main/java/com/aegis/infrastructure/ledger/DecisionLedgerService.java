@@ -122,11 +122,10 @@ public class DecisionLedgerService {
      * 短片段（如纯关键词）保留原样，否则审计时无法判断命中上下文。
      */
     private static RuleHit maskSnippet(RuleHit hit) {
-        String snippet = hit.snippet();
-        if (snippet == null || snippet.length() <= 12) {
+        String masked = SnippetMasker.mask(hit.snippet());
+        if (masked == null || masked.equals(hit.snippet())) {
             return hit;
         }
-        String masked = snippet.substring(0, 8) + "…" + snippet.substring(snippet.length() - 8);
         return new RuleHit(hit.ruleId(), hit.severity(), hit.message(), hit.legalBasis(),
                 hit.actions(), masked);
     }
