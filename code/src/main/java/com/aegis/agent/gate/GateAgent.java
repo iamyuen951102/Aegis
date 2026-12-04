@@ -4,9 +4,11 @@ import com.aegis.domain.decision.DecisionResult;
 import com.aegis.domain.decision.RuleHit;
 import com.aegis.rule.RuleExecutionService;
 import com.aegis.rule.TenantGrayRouter;
+import com.aegis.rule.VersionSelector;
 import com.aegis.rule.fact.PrecheckFact;
 import java.util.List;
-import org.springframework.beans.factory.annotation.Value;
+import java.util.Objects;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -14,7 +16,7 @@ import org.springframework.stereotype.Component;
  *
  * 职责：输入校验后的命令 -> 规则判定 -> 策略结论（不做 RPC/LLM 调用，保持 ≤50ms 预算）
  *
- * 版本选择优先级：
+ * 版本选择由 {@link VersionSelector} 统一提供，与事中稽查（GuardAgent）共用同一套口径：
  * 1. 请求携带的 {@code requestedRuleVersion}（会话已固化，保证整通电话口径一致）
  * 2. 租户灰度路由结果
  * 3. {@code aegis.rule-engine.version}（全量默认版本）
@@ -25,19 +27,23 @@ import org.springframework.stereotype.Component;
 public class GateAgent {
 
     private final RuleExecutionService ruleExecutionService;
-    private final TenantGrayRouter grayRouter;
-    private final String activeVersion;
-    private final String grayVersion;
+    private final VersionSelector versionSelector;
 
+    @Autowired
+    public GateAgent(RuleExecutionService ruleExecutionService, VersionSelector versionSelector) {
+        this.ruleExecutionService = Objects.requireNonNull(ruleExecutionService, "ruleExecutionService cannot be null");
+        this.versionSelector = Objects.requireNonNull(versionSelector, "versionSelector cannot be null");
+    }
+
+    /**
+     * 兼容构造：用同一套版本口径现场组装选择器（已有单测与轻量装配使用）
+     */
     public GateAgent(
             RuleExecutionService ruleExecutionService,
             TenantGrayRouter grayRouter,
-            @Value("${aegis.rule-engine.version:2.3.0}") String activeVersion,
-            @Value("${aegis.rule-engine.gray-version:}") String grayVersion) {
-        this.ruleExecutionService = ruleExecutionService;
-        this.grayRouter = grayRouter;
-        this.activeVersion = activeVersion;
-        this.grayVersion = grayVersion == null || grayVersion.isBlank() ? null : grayVersion.trim();
+            String activeVersion,
+            String grayVersion) {
+        this(ruleExecutionService, new VersionSelector(grayRouter, activeVersion, grayVersion));
     }
 
     public GateDecision precheck(PrecheckCommand command) {
@@ -57,9 +63,6 @@ public class GateAgent {
 
     /** 会话固化版本优先，其次租户灰度，最后全量默认版本 */
     public String resolveVersion(String tenantId, String requestedRuleVersion) {
-        if (requestedRuleVersion != null && !requestedRuleVersion.isBlank()) {
-            return requestedRuleVersion.trim();
-        }
-        return grayRouter.resolve(tenantId, activeVersion, grayVersion);
+        return versionSelector.select(tenantId, requestedRuleVersion);
     }
 }

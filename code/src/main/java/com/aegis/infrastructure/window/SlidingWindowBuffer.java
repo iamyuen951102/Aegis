@@ -94,6 +94,17 @@ public final class SlidingWindowBuffer {
     }
 
     /**
+     * 原子地追加一段转写并返回窗口视图（推荐入口）
+     *
+     * 与分开调用 {@code append -> getSnapshot -> appendSeq} 的区别：本方法在同一临界区内完成
+     * 追加与读取，并发注入同一会话时不会拿到“快照含新帧、序号还是旧帧”的杂交视图。
+     */
+    public synchronized WindowFrame appendAndSnapshot(String fragment) {
+        append(fragment);
+        return new WindowFrame(getSnapshot(), sentences(), appendSeq());
+    }
+
+    /**
      * 窗口快照：已完结句子 + 未完结半句，按时间顺序拼接
      *
      * 总长不超过 {@code maxChars}；最新一段内容无论多长都会保留。
