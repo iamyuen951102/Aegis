@@ -141,9 +141,9 @@ docker run -d --name prometheus -p 9090:9090 \
 
 > 分位用**直方图桶**而不是客户端分位：`summary` 在多实例下只能被平均，`histogram_quantile` 才能正确聚合。
 >
-> 频次限流与黑名单缓存的**装配与单测已完成**，但尚未接入 `PrecheckService` 的请求链路
-> （见 `doc/实施日志.md` 的 P3.4/P3.5 遗留项）；因此快速开始里 `aegis_blacklist_*`
-> 在没有 Redis 的环境不出现，限流也还不会拦下请求。
+> **黑名单已接入事前闸门**：`BLOCKED` 与 `UNKNOWN` 都拦（fail-closed，规则 PC-003/PC-004）。
+> 唯一例外是 `BlacklistCache` Bean 不存在（未部署 Redis 能力）时按 `CLEAR` 处理 ——
+> 没部署不等于查不到。频次限流仍**只完成装配与单测**，尚未接入请求链路。
 
 ---
 
