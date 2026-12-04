@@ -98,6 +98,10 @@ aegis:
       window-sentences: 2
       llm-budget-per-session: 5
       llm-timeout-seconds: 3
+      # 会话窗口上限：超过按最久未用会话淘汰（正常回收靠 endSession）
+      max-sessions: 5000
+      # 禁语词表：AC 自动机只做命中定位/高亮，合规判定仍由 DRL 负责
+      hotwords: 上门,抓你,爆通讯录,找你家人,让你坐牢,起诉你
     advisor:
       enabled: true
       llm-timeout-seconds: 3
