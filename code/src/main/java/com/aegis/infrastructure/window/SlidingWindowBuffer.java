@@ -27,6 +27,9 @@ import java.util.Objects;
  *
  * 线程安全：方法级 {@code synchronized}。同一会话的 transcript 注入（HTTP 线程）
  * 与 SSE 订阅侧的快照读取可能并发，窗口本身很小，锁开销可忽略。
+ *
+ * 接线：本类在 Task-5.1 中由 GuardAgent 按会话创建并写入 {@code WindowFact}
+ * （当前为独立基础设施交付，尚无调用方）。
  */
 public final class SlidingWindowBuffer {
 
@@ -172,10 +175,8 @@ public final class SlidingWindowBuffer {
             parts.add(pending.toString());
         }
         // 未完结半句也占一句预算：窗口是"最近 N 句"，不是"最近 N 个已完结句 + 半句"
-        while (parts.size() > maxSentences) {
-            parts.remove(0);
-        }
-        return parts;
+        int skip = parts.size() - maxSentences;
+        return skip > 0 ? List.copyOf(parts.subList(skip, parts.size())) : List.copyOf(parts);
     }
 
     private static boolean isTerminator(char c) {

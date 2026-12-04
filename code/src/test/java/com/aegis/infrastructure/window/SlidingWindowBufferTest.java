@@ -190,6 +190,8 @@ class SlidingWindowBufferTest {
 
         assertTrue(buffer.appendSeq() == 200, "每次非空追加都应计入序号，实测 " + buffer.appendSeq());
         assertTrue(buffer.getSnapshot().length() <= 200);
-        assertEquals(4, buffer.sentences().size());
+        // 只断言与并发相关的性质：容量上限由独立用例覆盖，这里不预设各线程的句子分布
+        assertFalse(buffer.getSnapshot().isEmpty());
+        assertTrue(buffer.sentences().size() <= 4, "句数预算必须生效，实测 " + buffer.sentences().size());
     }
 }

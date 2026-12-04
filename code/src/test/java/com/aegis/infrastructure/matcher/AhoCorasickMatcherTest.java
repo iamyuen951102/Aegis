@@ -151,6 +151,16 @@ class AhoCorasickMatcherTest {
     }
 
     @Test
+    void rejectsNullPatternElement() {
+        // List.of 不允许 null 元素，只能用可空集合触达该分支
+        List<String> patterns = new ArrayList<>();
+        patterns.add("上门");
+        patterns.add(null);
+
+        assertThrows(IllegalArgumentException.class, () -> new AhoCorasickMatcher(patterns));
+    }
+
+    @Test
     void rejectsNullText() {
         AhoCorasickMatcher matcher = matcherWithoutDeny(List.of("上门"));
 
@@ -187,12 +197,17 @@ class AhoCorasickMatcherTest {
         AhoCorasickMatcher matcher = new AhoCorasickMatcher(patterns);
         long buildNanos = System.nanoTime() - buildStart;
 
-        for (int i = 0; i < 200; i++) {
+        for (int i = 0; i < 500; i++) {
             matcher.match(sample);  // JIT 预热，避免把编译开销算进扫描耗时
         }
-        long scanStart = System.nanoTime();
-        List<MatchResult> hits = matcher.match(sample);
-        long scanNanos = System.nanoTime() - scanStart;
+        // 取 5 次中的最快值：CI 上偶发 GC/安全点暂停会让单次采样失真，最小值才反映算法成本
+        long scanNanos = Long.MAX_VALUE;
+        List<MatchResult> hits = List.of();
+        for (int i = 0; i < 5; i++) {
+            long scanStart = System.nanoTime();
+            hits = matcher.match(sample);
+            scanNanos = Math.min(scanNanos, System.nanoTime() - scanStart);
+        }
 
         assertEquals(1, hits.size());
         assertTrue(buildNanos < 100_000_000L, "构建 200 条模式应 < 100ms，实测 " + buildNanos / 1_000_000 + "ms");

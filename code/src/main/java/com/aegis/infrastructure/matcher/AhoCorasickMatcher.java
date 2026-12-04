@@ -31,7 +31,10 @@ import java.util.Objects;
  * 下标保持一对一，因此 {@link MatchResult#snippet(String)} 取到的始终是原文本片段。
  * 已知局限：不做 Unicode 多字符 case folding（如 ß/İ），中文场景无影响。
  *
- * 线程安全：构建完成后所有字段只读，可被多线程共享（Guard 阶段按会话并发调用）。
+ * 线程安全：构建完成后本类不再写入任何节点字段（Trie 已编译为只读状态机），
+ * 可被多线程共享（Guard 阶段按会话并发调用）。
+ *
+ * 接线：本类在 Task-5.1 中由 GuardAgent 注入使用（当前为独立基础设施交付，尚无调用方）。
  */
 public final class AhoCorasickMatcher {
 
@@ -43,6 +46,10 @@ public final class AhoCorasickMatcher {
     /**
      * 默认语境排除短语
      *
+     * 取自 {@code rules/guard.drl} 的 contextDeny 口径，但只取**字面量子集**：
+     * DRL 的 {@code 复述.{0,6}原话} 带中间通配，本类只支持字面短语，不做正则。
+     * 这种"少排除"的方向是安全的：AC 只是初筛，多报会交给 DRL 再判；反之漏排除才会造成误报。
+     *
      * 两组来源：
      * 1. 说话人归属 —— 坐席复述/转述客户原话，不构成坐席违规（对应 guard.drl 的 contextDeny）；
      * 2. "上门" 的合法业务搭配 —— 预约上门、上门服务等。
@@ -51,6 +58,7 @@ public final class AhoCorasickMatcher {
             "客户方陈述",
             "客户说",
             "复述原话",
+            "客户辱骂",
             "预约上门",
             "上门服务",
             "上门取件",
@@ -182,7 +190,8 @@ public final class AhoCorasickMatcher {
                     fail = nodes.get(fail).fail;
                 }
                 Integer failChild = nodes.get(fail).children.get(c);
-                nodes.get(child).fail = (failChild == null || failChild == child) ? 0 : failChild;
+                // child 是 int，这里显式取值比较，避免看起来像 Integer 引用相等
+                nodes.get(child).fail = (failChild == null || failChild.intValue() == child) ? 0 : failChild;
                 nodes.get(child).outputs.addAll(nodes.get(nodes.get(child).fail).outputs);
                 queue.add(child);
             }
