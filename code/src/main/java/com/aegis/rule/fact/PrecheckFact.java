@@ -1,5 +1,6 @@
 package com.aegis.rule.fact;
 
+import com.aegis.infrastructure.cache.BlacklistState;
 import java.util.Objects;
 
 /**
@@ -15,7 +16,9 @@ import java.util.Objects;
  * @param agentId        坐席（系统自动外呼场景可为 null，故不做非空校验）
  * @param localHour      本地小时（0-23）
  * @param todayCallCount 该债务人今日已呼次数
- * @param inBlacklist    是否在禁呼名单
+ * @param inBlacklist    是否在禁呼名单（**已废弃**：由 {@code blacklistState} 取代，仅兼容旧调用）
+ * @param blacklistState 黑名单三态：BLOCKED 拦截、CLEAR 放行、UNKNOWN **同样拦截**
+ *                       （缓存/存储不可用时不能放行 —— 放行的代价是客诉，拦错的代价是少打一通）
  */
 public record PrecheckFact(
         String tenantId,
@@ -23,7 +26,8 @@ public record PrecheckFact(
         String agentId,
         int localHour,
         int todayCallCount,
-        boolean inBlacklist
+        boolean inBlacklist,
+        BlacklistState blacklistState
 ) {
 
     public PrecheckFact {
@@ -41,5 +45,13 @@ public record PrecheckFact(
         if (todayCallCount < 0) {
             throw new IllegalArgumentException("todayCallCount cannot be negative");
         }
+        Objects.requireNonNull(blacklistState, "blacklistState cannot be null");
+    }
+
+    /** 兼容旧调用：true -> BLOCKED，false -> CLEAR（无法表达 UNKNOWN，勿用于新代码） */
+    public PrecheckFact(String tenantId, String caseId, String agentId, int localHour,
+                        int todayCallCount, boolean inBlacklist) {
+        this(tenantId, caseId, agentId, localHour, todayCallCount, inBlacklist,
+                inBlacklist ? BlacklistState.BLOCKED : BlacklistState.CLEAR);
     }
 }

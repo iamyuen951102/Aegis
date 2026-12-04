@@ -5,6 +5,7 @@ import com.aegis.domain.decision.RuleHit;
 import com.aegis.rule.RuleExecutionService;
 import com.aegis.rule.TenantGrayRouter;
 import com.aegis.rule.VersionSelector;
+import com.aegis.infrastructure.cache.BlacklistState;
 import com.aegis.rule.fact.PrecheckFact;
 import java.util.List;
 import java.util.Objects;
@@ -47,6 +48,18 @@ public class GateAgent {
     }
 
     public GateDecision precheck(PrecheckCommand command) {
+        return precheck(command, command.inBlacklist()
+                ? BlacklistState.BLOCKED
+                : BlacklistState.CLEAR);
+    }
+
+    /**
+     * 带黑名单三态判定
+     *
+     * 三态由调用方（PrecheckService）从黑名单缓存取；UNKNOWN 在规则里同样被判 BLOCK
+     * ——放行一个"不确定是否在名单里"的号码，代价是客诉；拦错只是少打一通。
+     */
+    public GateDecision precheck(PrecheckCommand command, BlacklistState blacklistState) {
         String version = resolveVersion(command.tenantId(), command.requestedRuleVersion());
         PrecheckFact fact = new PrecheckFact(
                 command.tenantId(),
@@ -54,7 +67,8 @@ public class GateAgent {
                 command.agentId(),
                 command.localHour(),
                 command.todayCallCount(),
-                command.inBlacklist());
+                command.inBlacklist(),
+                blacklistState);
 
         List<RuleHit> hits = ruleExecutionService.evaluate(version, fact);
         DecisionResult result = DecisionAggregator.aggregate(hits);

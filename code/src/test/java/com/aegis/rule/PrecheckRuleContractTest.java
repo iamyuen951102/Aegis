@@ -37,6 +37,11 @@ class PrecheckRuleContractTest {
         return new PrecheckFact("demo", "case-1", "agent-1", localHour, todayCallCount, inBlacklist);
     }
 
+    private static PrecheckFact fact(int localHour, int todayCallCount, com.aegis.infrastructure.cache.BlacklistState state) {
+        return new PrecheckFact("demo", "case-1", "agent-1", localHour, todayCallCount,
+                state == com.aegis.infrastructure.cache.BlacklistState.BLOCKED, state);
+    }
+
     private static List<String> ids(List<RuleHit> hits) {
         return hits.stream().map(RuleHit::ruleId).sorted().toList();
     }
@@ -50,9 +55,9 @@ class PrecheckRuleContractTest {
                 .sorted()
                 .toList();
 
-        assertEquals(List.of("PC-001", "PC-002", "PC-003"),
+        assertEquals(List.of("PC-001", "PC-002", "PC-003", "PC-004"),
                 ruleIds.stream().filter(id -> id.startsWith("PC-")).toList());
-        assertEquals(10, ruleIds.size(), "PC(3) + RT(4) + QA(3)");
+        assertEquals(11, ruleIds.size(), "PC(4) + RT(4) + QA(3)");
     }
 
     @Test
@@ -85,6 +90,25 @@ class PrecheckRuleContractTest {
     void pc003BlocksBlacklisted() {
         assertEquals(List.of("PC-003"), ids(service.evaluate(fact(12, 0, true))));
         assertTrue(service.evaluate(fact(12, 0, false)).isEmpty());
+    }
+
+    @Test
+    void pc004BlocksWhenBlacklistCannotBeVerified() {
+        // UNKNOWN = 存储不可用/名单未加载：必须拦截（fail-closed），不能静默放行
+        List<RuleHit> hits = service.evaluate(
+                fact(12, 0, com.aegis.infrastructure.cache.BlacklistState.UNKNOWN));
+
+        assertEquals(List.of("PC-004"), ids(hits));
+        assertEquals(Severity.BLOCK, hits.get(0).severity());
+        assertTrue(hits.get(0).actions().contains(com.aegis.domain.decision.Action.FORCE_HANDOFF),
+                "UNKNOWN 应附带人工复核动作，实际: " + hits.get(0).actions());
+    }
+
+    @Test
+    void blacklistClearsWhenCacheSaysClear() {
+        assertTrue(service.evaluate(
+                fact(12, 0, com.aegis.infrastructure.cache.BlacklistState.CLEAR)).isEmpty(),
+                "CLEAR 不应触发任何黑名单规则");
     }
 
     @Test
