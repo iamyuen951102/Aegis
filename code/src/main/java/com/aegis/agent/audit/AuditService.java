@@ -125,19 +125,14 @@ public class AuditService {
      * 幂等：只有 PENDING 的任务会被执行；已执行/执行中的直接返回当前快照。
      */
     public AuditJob run(String jobId) {
-        long startedAtNanos = System.nanoTime();
-        try {
-            return runInternal(jobId);
-        } finally {
-            AuditJob snapshot = find(jobId).orElse(null);
-            if (snapshot != null) {
-                metrics.auditBatch(System.nanoTime() - startedAtNanos,
-                        snapshot.processed(), snapshot.failed());
-            }
-        }
+        return runInternal(jobId, System.nanoTime());
     }
 
-    private AuditJob runInternal(String jobId) {
+    /**
+     * @param startedAtNanos 用于记录**本次**执行耗时；只在真正跑起来的这一次记账
+     *                       （幂等重跑直接返回快照，不重复计数，也不会污染分位）
+     */
+    private AuditJob runInternal(String jobId, long startedAtNanos) {
         JobState job = jobs.get(jobId);
         if (job == null) {
             throw new IllegalArgumentException("unknown audit job: " + jobId);
@@ -167,10 +162,14 @@ public class AuditService {
                 }
             }
             job.complete();
+            metrics.auditBatch(System.nanoTime() - startedAtNanos,
+                    job.processed().get(), job.failures().get());
             log.info("质检任务完成：job={} processed={} failed={} findings={}",
                     jobId, job.processed().get(), job.failures().get(), job.snapshot().findingCount());
         } catch (RuntimeException e) {
             job.fail(e.getMessage());
+            metrics.auditBatch(System.nanoTime() - startedAtNanos,
+                    job.processed().get(), job.failures().get());
             log.error("质检任务失败：job={}", jobId, e);
         }
         return job.snapshot();

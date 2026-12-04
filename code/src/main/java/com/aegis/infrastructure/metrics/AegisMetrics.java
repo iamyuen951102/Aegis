@@ -5,6 +5,8 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
@@ -34,6 +36,11 @@ public class AegisMetrics {
     private static final AegisMetrics NOOP = new AegisMetrics(null);
 
     private final MeterRegistry registry;
+    /**
+     * Gauge 的强引用：Micrometer 的 {@code DefaultGauge} 只持弱引用，lambda 被 GC 后导出 NaN。
+     * 这是最容易"本地测过、线上全是 NaN"的坑，所以在这里显式持有。
+     */
+    private final List<Supplier<?>> gaugeStrongRefs = new ArrayList<>();
     private final Timer precheckTimer;
     private final Timer guardTimer;
     private final Timer auditTimer;
@@ -48,15 +55,15 @@ public class AegisMetrics {
         }
         this.precheckTimer = Timer.builder(PRECHECK_DURATION)
                 .description("事前闸门判定耗时")
-                .publishPercentiles(0.5, 0.95, 0.99)
+                .publishPercentileHistogram()
                 .register(registry);
         this.guardTimer = Timer.builder(GUARD_FRAME_DURATION)
                 .description("事中稽查单帧耗时（含可能的 LLM 二次确认）")
-                .publishPercentiles(0.5, 0.95, 0.99)
+                .publishPercentileHistogram()
                 .register(registry);
         this.auditTimer = Timer.builder(AUDIT_BATCH_DURATION)
                 .description("事后质检单批耗时")
-                .publishPercentiles(0.5, 0.95, 0.99)
+                .publishPercentileHistogram()
                 .register(registry);
     }
 
@@ -101,7 +108,11 @@ public class AegisMetrics {
             return;
         }
         auditTimer.record(nanos, TimeUnit.NANOSECONDS);
-        counter("aegis.audit.sessions", "outcome", "processed").increment(processed);
+        // processed 含失败会话，必须扣掉再计"成功"，否则失败会被计两次
+        long succeeded = Math.max(0, processed - failed);
+        if (succeeded > 0) {
+            counter("aegis.audit.sessions", "outcome", "succeeded").increment(succeeded);
+        }
         if (failed > 0) {
             counter("aegis.audit.sessions", "outcome", "failed").increment(failed);
         }
@@ -128,6 +139,7 @@ public class AegisMetrics {
     }
 
     private void gauge(String name, String tagKey, String tagValue, Supplier<Number> supplier) {
+        gaugeStrongRefs.add(supplier);
         Gauge.builder(name, supplier, value -> value.get().doubleValue())
                 .tag(tagKey, tagValue)
                 .register(registry);

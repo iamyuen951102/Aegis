@@ -66,7 +66,8 @@ class AegisMetricsTest {
         metrics.auditBatch(10_000_000L, 10, 2);
 
         assertEquals(1, registry.get(AegisMetrics.AUDIT_BATCH_DURATION).timer().count());
-        assertEquals(10.0, registry.get("aegis.audit.sessions").tag("outcome", "processed").counter().count());
+        assertEquals(8.0, registry.get("aegis.audit.sessions").tag("outcome", "succeeded").counter().count(),
+                "processed 含失败，成功数必须扣掉失败");
         assertEquals(2.0, registry.get("aegis.audit.sessions").tag("outcome", "failed").counter().count());
     }
 
@@ -98,6 +99,19 @@ class AegisMetricsTest {
         // Gauge 读的是 Supplier 的当前值，不是注册时的快照
         stats.set(new BlacklistStats(20, 0, 20, 0, 5, 1.0, 1.0));
         assertEquals(1.0, registry.get("aegis.blacklist.hit.rate").tag("cache", "default").gauge().value());
+    }
+
+    @Test
+    void blacklistGaugesSurviveGarbageCollection() {
+        MeterRegistry registry = new SimpleMeterRegistry();
+        AegisMetrics metrics = new AegisMetrics(registry);
+        metrics.bindBlacklist("gc", () -> new BlacklistStats(1, 1, 1, 0, 0, 0.5, 1.0));
+
+        System.gc();
+        System.gc();
+
+        // Micrometer Gauge 只持弱引用：不强引用 Supplier 时这里会读到 NaN
+        assertEquals(1.0, registry.get("aegis.blacklist.hit.rate").tag("cache", "gc").gauge().value());
     }
 
     @Test
