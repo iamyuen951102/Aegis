@@ -47,3 +47,11 @@ tmp/
 *.tmp
 *.bak
 *.orig
+
+# ---- 个人文档（不同步到GitHub）----
+Day*.md
+*简历*.md
+*计划*.md
+*面试*.md
+doc/参考_*.md
+!Aegis_技术方案*.md
