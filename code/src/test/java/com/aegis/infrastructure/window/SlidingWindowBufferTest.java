@@ -156,6 +156,31 @@ class SlidingWindowBufferTest {
     }
 
     @Test
+    void appendAndSnapshotReturnsConsistentView() {
+        SlidingWindowBuffer buffer = new SlidingWindowBuffer(200, 2);
+
+        WindowFrame first = buffer.appendAndSnapshot("第一句。");
+        WindowFrame second = buffer.appendAndSnapshot("第");
+
+        assertEquals(new WindowFrame("第一句。", List.of("第一句。"), 1), first);
+        assertEquals("第一句。第", second.snapshot());
+        assertEquals(List.of("第一句。", "第"), second.sentences());
+        assertEquals(2, second.appendSeq());
+    }
+
+    @Test
+    void appendAndSnapshotIgnoresBlankFragmentConsistently() {
+        SlidingWindowBuffer buffer = new SlidingWindowBuffer(200, 2);
+        buffer.appendAndSnapshot("第一句。");
+
+        WindowFrame blank = buffer.appendAndSnapshot("   ");
+
+        assertEquals(1, blank.appendSeq());
+        assertEquals("第一句。", blank.snapshot());
+        assertEquals(List.of("第一句。"), blank.sentences());
+    }
+
+    @Test
     void rejectsInvalidCapacity() {
         assertThrows(IllegalArgumentException.class, () -> new SlidingWindowBuffer(0, 2));
         assertThrows(IllegalArgumentException.class, () -> new SlidingWindowBuffer(-1, 2));

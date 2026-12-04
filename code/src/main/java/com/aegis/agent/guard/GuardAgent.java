@@ -6,6 +6,7 @@ import com.aegis.domain.decision.Severity;
 import com.aegis.infrastructure.matcher.AhoCorasickMatcher;
 import com.aegis.infrastructure.matcher.MatchResult;
 import com.aegis.infrastructure.window.SlidingWindowBuffer;
+import com.aegis.infrastructure.window.WindowFrame;
 import com.aegis.rule.RuleExecutionService;
 import com.aegis.rule.VersionSelector;
 import com.aegis.rule.fact.WindowFact;
@@ -21,6 +22,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -70,6 +72,8 @@ public class GuardAgent {
     private final AhoCorasickMatcher hotwordMatcher;
 
     private final ConcurrentMap<String, SessionState> sessions = new ConcurrentHashMap<>();
+    /** 淘汰串行化：突发新会话时只让一个线程做 O(n) 扫描，其余线程直接放行 */
+    private final ReentrantLock evictionLock = new ReentrantLock();
 
     @Autowired
     public GuardAgent(
@@ -99,15 +103,15 @@ public class GuardAgent {
         long start = System.nanoTime();
 
         SessionState state = stateFor(command.sessionId());
-        SlidingWindowBuffer window = state.buffer();
-        window.append(command.text());
+        // 一次临界区内完成追加与读取：避免并发帧拿到"快照含新帧、序号还是旧帧"的杂交视图
+        WindowFrame frame = state.buffer().appendAndSnapshot(command.text());
 
-        String snapshot = window.getSnapshot();
-        long windowSeq = window.appendSeq();
+        String snapshot = frame.snapshot();
+        long windowSeq = frame.appendSeq();
         String ruleVersion = versionSelector.select(command.tenantId(), command.requestedRuleVersion());
 
         List<RuleHit> hits = ruleExecutionService.evaluate(ruleVersion,
-                new WindowFact(command.sessionId(), snapshot, window.sentences(), windowSeq));
+                new WindowFact(command.sessionId(), snapshot, frame.sentences(), windowSeq));
 
         ConfirmationStatus confirmation = ConfirmationStatus.NOT_ATTEMPTED;
         List<RuleHit> alertingHits = hits;
@@ -159,9 +163,23 @@ public class GuardAgent {
 
     // ---------------------------------------------------------------- 二次确认
 
-    /** 只有中等严重度需要确认：HIGH 不可被否决，LOW 不产生打扰成本 */
+    /**
+     * 是否需要 LLM 二次确认
+     *
+     * 只有"存在 MEDIUM 且不存在 HIGH/BLOCK"时才调用：HIGH/BLOCK 不可被否决，
+     * 此时再调模型不会改变任何处置结果，只会白烧每会话仅 5 次的配额。
+     */
     private static boolean requiresConfirmation(List<RuleHit> hits) {
-        return hits.stream().anyMatch(hit -> hit.severity() == Severity.MEDIUM);
+        boolean hasMedium = false;
+        for (RuleHit hit : hits) {
+            if (hit.severity() == Severity.HIGH || hit.severity() == Severity.BLOCK) {
+                return false;
+            }
+            if (hit.severity() == Severity.MEDIUM) {
+                hasMedium = true;
+            }
+        }
+        return hasMedium;
     }
 
     private ConfirmationStatus confirm(SessionState state, String sessionId, String snapshot, List<RuleHit> hits) {
@@ -233,21 +251,32 @@ public class GuardAgent {
     }
 
     private void evictIfOverCapacity() {
-        while (sessions.size() > settings.maxSessions()) {
-            String oldest = null;
-            long oldestNanos = Long.MAX_VALUE;
-            for (var entry : sessions.entrySet()) {
-                long lastUsed = entry.getValue().lastUsedNanos();
-                if (lastUsed < oldestNanos) {
-                    oldestNanos = lastUsed;
-                    oldest = entry.getKey();
+        if (sessions.size() <= settings.maxSessions()) {
+            return;
+        }
+        if (!evictionLock.tryLock()) {
+            // 已有线程在淘汰，它会把数量降下来；本帧不必再扫一遍 O(n)
+            return;
+        }
+        try {
+            while (sessions.size() > settings.maxSessions()) {
+                String oldest = null;
+                long oldestNanos = Long.MAX_VALUE;
+                for (var entry : sessions.entrySet()) {
+                    long lastUsed = entry.getValue().lastUsedNanos();
+                    if (lastUsed < oldestNanos) {
+                        oldestNanos = lastUsed;
+                        oldest = entry.getKey();
+                    }
                 }
+                if (oldest == null) {
+                    return;
+                }
+                log.warn("护栏会话数超过上限 {}，淘汰最久未用会话 {}", settings.maxSessions(), oldest);
+                sessions.remove(oldest);
             }
-            if (oldest == null) {
-                return;
-            }
-            log.warn("护栏会话数超过上限 {}，淘汰最久未用会话 {}", settings.maxSessions(), oldest);
-            sessions.remove(oldest);
+        } finally {
+            evictionLock.unlock();
         }
     }
 

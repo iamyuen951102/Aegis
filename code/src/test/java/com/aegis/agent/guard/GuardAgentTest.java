@@ -289,9 +289,36 @@ class GuardAgentTest {
     }
 
     @Test
+    void highPlusMediumTogetherDoesNotSpendBudget() {
+        StubConfirmer confirmer = new StubConfirmer();
+        confirmer.answer = Confirmation.REJECTED;
+        GuardAgent agent = agent(confirmer, settings(2, 5, Duration.ofSeconds(1), 100));
+
+        // RT-002(HIGH) + RT-003(MEDIUM) 同时命中
+        GuardDecision decision = agent.inspect(frame("s1", "我是法院的，可以给你减免一部分"));
+
+        assertEquals(Severity.HIGH, decision.highestSeverity());
+        assertEquals(2, decision.alerts().size(), "HIGH 不可否决，MEDIUM 也不应被这次调用连带否决");
+        assertEquals(ConfirmationStatus.NOT_ATTEMPTED, decision.confirmation());
+        assertEquals(0, confirmer.calls(), "HIGH 命中时调模型不会改变处置结果，只会白烧预算");
+    }
+
+    @Test
+    void zeroBudgetAlwaysFallsBackToRules() {
+        StubConfirmer confirmer = new StubConfirmer();
+        GuardAgent agent = agent(confirmer, settings(2, 0, Duration.ofSeconds(1), 100));
+
+        GuardDecision decision = agent.inspect(frame("s1", MEDIUM_VIOLATION));
+
+        assertEquals(ConfirmationStatus.BUDGET_EXHAUSTED, decision.confirmation());
+        assertEquals(1, decision.alerts().size());
+        assertEquals(0, confirmer.calls());
+    }
+
+    @Test
     void acContextDenyDoesNotSuppressRuleAlert() {
-        // "预约上门服务" 只在 AC 的语境词表里被排除，DRL 未排除 -> 以 DRL 为准，告警照发。
-        // 这条用例钉死边界：hotwordHits 只是定位，任何拿它决定"要不要告警"的改动都会在这里变红。
+        // "预约上门服务" 只在 AC 语境词表里被排除（AC 额外降噪），DRL 未排除 -> 告警照发。
+        // 注意断言方向：hotwordHits 为空但 alerts 非空，证明定位口径不会反过来决定判定。
         GuardAgent agent = agent(new StubConfirmer(), settings(2, 5, Duration.ofSeconds(1), 100));
 
         GuardDecision decision = agent.inspect(frame("s1", "我们可以提供预约上门服务"));

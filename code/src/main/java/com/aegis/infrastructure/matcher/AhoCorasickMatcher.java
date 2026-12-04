@@ -50,9 +50,11 @@ public final class AhoCorasickMatcher {
      * DRL 的 {@code 复述.{0,6}原话} 带中间通配，本类只支持字面短语，不做正则。
      * 这种"少排除"的方向是安全的：AC 只是初筛，多报会交给 DRL 再判；反之漏排除才会造成误报。
      *
-     * 两组来源：
-     * 1. 说话人归属 —— 坐席复述/转述客户原话，不构成坐席违规（对应 guard.drl 的 contextDeny）；
-     * 2. "上门" 的合法业务搭配 —— 预约上门、上门服务等。
+     * 两组来源，**口径并不相同**，勿混用：
+     * 1. 说话人归属 —— 坐席复述/转述客户原话，不构成坐席违规（对应 guard.drl 的 contextDeny 字面量子集）；
+     * 2. "上门" 的合法业务搭配 —— 预约上门、上门服务等，**DRL 中并无对应排除**，是本类额外的降噪。
+     *    因此 AC 的语境排除只影响定位/高亮，不影响判定：判定口径永远是 DRL
+     *    （`GuardAgentTest#acContextDenyDoesNotSuppressRuleAlert` 钉死这条边界）。
      */
     public static final List<String> DEFAULT_CONTEXT_DENY = List.of(
             "客户方陈述",
