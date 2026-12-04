@@ -78,6 +78,12 @@ aegis:
   ledger:
     enabled: true
 
+  # 频次限流（Redis 计数；Redis 不可用时降级放行，红线仍由事前闸门 DRL 兜住）
+  limiter:
+    key-prefix: freq
+    # 窗口结束后保留 grace 秒，避免"窗口末尾写入、边界一到就被清空"的竞态
+    ttl-grace-seconds: 60
+
   # Transactional Outbox：判定结果 -> 下游事件的最终一致投递
   outbox:
     scheduling-enabled: true
