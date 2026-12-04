@@ -4,6 +4,7 @@ import com.aegis.domain.decision.Action;
 import com.aegis.domain.decision.RuleHit;
 import com.aegis.domain.decision.Severity;
 import com.aegis.infrastructure.matcher.AhoCorasickMatcher;
+import com.aegis.infrastructure.metrics.AegisMetrics;
 import com.aegis.infrastructure.matcher.MatchResult;
 import com.aegis.infrastructure.window.SlidingWindowBuffer;
 import com.aegis.infrastructure.window.WindowFrame;
@@ -68,6 +69,7 @@ public class GuardAgent {
     private final GuardConfirmer confirmer;
     private final GuardSettings settings;
     private final Executor confirmationExecutor;
+    private final AegisMetrics metrics;
     /** 禁语词表为空时不建自动机（AhoCorasickMatcher 不允许空模式集） */
     private final AhoCorasickMatcher hotwordMatcher;
 
@@ -81,12 +83,14 @@ public class GuardAgent {
             VersionSelector versionSelector,
             GuardConfirmer confirmer,
             GuardSettings settings,
-            @Qualifier("guardConfirmationExecutor") Executor confirmationExecutor) {
+            @Qualifier("guardConfirmationExecutor") Executor confirmationExecutor,
+            AegisMetrics metrics) {
         this.ruleExecutionService = Objects.requireNonNull(ruleExecutionService, "ruleExecutionService cannot be null");
         this.versionSelector = Objects.requireNonNull(versionSelector, "versionSelector cannot be null");
         this.confirmer = Objects.requireNonNull(confirmer, "confirmer cannot be null");
         this.settings = Objects.requireNonNull(settings, "settings cannot be null");
         this.confirmationExecutor = Objects.requireNonNull(confirmationExecutor, "confirmationExecutor cannot be null");
+        this.metrics = Objects.requireNonNull(metrics, "metrics cannot be null");
         this.hotwordMatcher = settings.hotwords().isEmpty()
                 ? null
                 : new AhoCorasickMatcher(settings.hotwords());
@@ -130,6 +134,10 @@ public class GuardAgent {
                 .toList();
 
         long costMs = (System.nanoTime() - start) / 1_000_000L;
+        metrics.guardFrame(System.nanoTime() - start, degraded(confirmation));
+        for (GuardAlert alert : alerts) {
+            metrics.guardAlert(alert.ruleId(), alert.severity().name());
+        }
         if (costMs > settings.maxLatencyMs()) {
             log.warn("护栏稽查超出延迟预算：session={} costMs={} budget={}", command.sessionId(), costMs,
                     settings.maxLatencyMs());
@@ -146,6 +154,23 @@ public class GuardAgent {
                 alerts.isEmpty() ? null : alerts.get(0).severity(),
                 confirmation,
                 costMs);
+    }
+
+    /** 二次确认未能给出结论（超时/预算/不可用）即为降级：告警仍按规则发出 */
+    private static boolean degraded(ConfirmationStatus status) {
+        return status == ConfirmationStatus.TIMEOUT
+                || status == ConfirmationStatus.BUDGET_EXHAUSTED
+                || status == ConfirmationStatus.UNAVAILABLE;
+    }
+
+    /** 轻量装配（单测用）：不接指标注册表 */
+    public GuardAgent(
+            RuleExecutionService ruleExecutionService,
+            VersionSelector versionSelector,
+            GuardConfirmer confirmer,
+            GuardSettings settings,
+            Executor confirmationExecutor) {
+        this(ruleExecutionService, versionSelector, confirmer, settings, confirmationExecutor, AegisMetrics.noop());
     }
 
     /** 会话结束：释放窗口与预算计数（未调用时由 max-sessions 兜底淘汰） */

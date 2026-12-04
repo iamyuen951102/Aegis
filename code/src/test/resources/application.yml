@@ -24,9 +24,20 @@ spring:
       - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
 
 management:
+  # 测试专用 application.yml 会覆盖主配置（同名文件），端点暴露要在这里重复声明
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
   health:
     redis:
       enabled: false
+  # 测试 yml 覆盖主配置后必须显式打开 Prometheus 注册表，
+  # 否则 /actuator/prometheus 端点因缺少 PrometheusMeterRegistry 而不注册（404）
+  prometheus:
+    metrics:
+      export:
+        enabled: true
 
 aegis:
   ledger:

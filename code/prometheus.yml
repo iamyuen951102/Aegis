@@ -1,0 +1,19 @@
+# Prometheus 抓取配置（Aegis Task-8.1）
+#
+# 用法：
+#   docker run -d --name prometheus -p 9090:9090 \
+#     -v "$PWD/prometheus.yml:/etc/prometheus/prometheus.yml:ro" prom/prometheus
+# 然后访问 http://localhost:9090 查询 aegis_* 指标。
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: aegis
+    metrics_path: /actuator/prometheus
+    scrape_interval: 10s
+    static_configs:
+      # 应用跑在宿主机（或同一 compose 网络的 aegis 服务）时按实际地址改
+      - targets: ["host.docker.internal:8080"]
+        labels:
+          application: aegis-platform
