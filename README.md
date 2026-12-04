@@ -34,7 +34,7 @@
 - 任何时候可用相同输入 + 相同规则版本复现历史判定
 
 ### 4. 性能优化
-- **AC自动机**：O(n)多模式匹配，200+条禁语一次扫描
+- **AC自动机**：O(n) 多模式热词匹配（热词表可配置），一次扫描完成全部命中
 - **滑动窗口**：增量检测，避免重复扫描全量对话
 - **预算控制**：LLM调用有次数限制和超时降级
 
@@ -96,35 +96,54 @@
 
 ### 环境要求
 
-- JDK 21+
-- Maven 3.9+
-- Redis 7.x（可选，开发环境可用内存模式）
+- JDK 21+（虚拟线程、`switch` 模式匹配、record 全量使用）
+- Maven 3.9+（已附带 Maven Wrapper，无需本机安装）
+- Redis 7.x（可选：不启动 Redis 时，限流与黑名单在**查询期**降级/返回 UNKNOWN，不影响启动）
 
 ### 本地运行
 
 ```bash
-# 1. 克隆项目
-git clone https://github.com/yourusername/aegis-platform.git
-cd aegis-platform
+cd code
 
-# 2. 编译（已附带 Maven Wrapper，无需本机安装 Maven）
-./mvnw clean package -DskipTests
+# 1. 全量验证（当前 289 个用例）
+./mvnw -B clean verify
 
-# 3. 启动（使用H2 file数据库）
+# 2. 启动（H2 file 数据库，端口 8080）
 ./mvnw spring-boot:run
 
-# 4. 访问Swagger
-http://localhost:8080/swagger-ui.html
+# 3. Swagger UI
+open http://localhost:8080/swagger-ui.html
 
-# 5. 访问监控指标
-http://localhost:8080/actuator/prometheus
+# 4. 健康检查 / 指标
+curl -s http://localhost:8080/api/v1/health
+curl -s http://localhost:8080/actuator/prometheus | grep ^aegis_
 ```
 
-### Docker运行（开发中）
+### 接入 Prometheus
+
+仓库自带抓取配置 `code/prometheus.yml`（`/actuator/prometheus`，10s 一次）：
 
 ```bash
-docker-compose up -d
+docker run -d --name prometheus -p 9090:9090 \
+  -v "$PWD/code/prometheus.yml:/etc/prometheus/prometheus.yml:ro" prom/prometheus
 ```
+
+关键指标：
+
+| 指标 | 含义 |
+| --- | --- |
+| `aegis_precheck_duration_seconds_bucket` | 事前闸门耗时直方图（p99 用 `histogram_quantile` 聚合） |
+| `aegis_precheck_decisions_total{result}` | 判定分布 PASS/BLOCK/WARN/ALLOW_DEGRADED |
+| `aegis_guard_alerts_total{rule,severity}` | 事中告警（按规则号与严重度） |
+| `aegis_guard_frames_total{outcome}` | 稽查帧数，`degraded` 表示 LLM 二次确认未给出结论 |
+| `aegis_audit_sessions_total{outcome}` | 质检会话数 succeeded/failed |
+| `aegis_blacklist_hit_rate` | 黑名单缓存命中率（P3.5 验收项；**需 Redis 可用**，否则缓存 Bean 不装配、该指标不出现） |
+
+> 分位用**直方图桶**而不是客户端分位：`summary` 在多实例下只能被平均，`histogram_quantile` 才能正确聚合。
+>
+> 频次限流与黑名单缓存的**装配与单测已完成**，但尚未接入 `PrecheckService` 的请求链路
+> （见 `doc/实施日志.md` 的 P3.4/P3.5 遗留项）；因此快速开始里 `aegis_blacklist_*`
+> 在没有 Redis 的环境不出现，限流也还不会拦下请求。
 
 ---
 
@@ -140,34 +159,46 @@ Content-Type: application/json
   "tenantId": "demo",
   "caseId": "C202507001",
   "agentId": "A001",
-  "callTime": "2025-07-14T22:30:00+08:00"
+  "localHour": 22,
+  "todayCallCount": 0,
+  "inBlacklist": false
+}
+
+# 响应（节选）
+{
+  "decision": "BLOCK",              # PASS / BLOCK / WARN / ALLOW_DEGRADED
+  "decisionId": "01J...",           # 留痕 ID，可追溯
+  "ruleVersion": "2.3.0",           # 判定所用规则版本（会话会固化该版本）
+  "hits": [ { "ruleId": "PC-001", "severity": "HIGH", "message": "...", "actions": ["BLOCK"] } ]
 }
 ```
+
 
 ### 会话管理
 
 ```bash
-# 创建会话
+# 创建会话（ruleVersion 省略时按灰度策略选版本）
 POST /api/v1/sessions
+{ "tenantId": "demo", "caseId": "C202507001", "agentId": "A001" }
+# -> { "sessionId": "S01J...", "ruleVersion": "2.3.0" }
 
-# 注入transcript
-POST /api/v1/sessions/{id}/transcript
+# 注入转写帧（同步返回本帧告警）
+POST /api/v1/sessions/{sessionId}/transcript
+{ "text": "我警告你今天必须还钱" }
+# -> { "alerts": [ { "violationId": "01J...", "ruleId": "RT-001", "severity": "HIGH",
+#                    "message": "...", "actions": ["ALERT"], "speaker": "AGENT", "windowSeq": 1 } ],
+#      "hitRuleIds": ["RT-001"], "confirmation": "..." }
 
-# SSE订阅
-GET /api/v1/sessions/{id}/stream
+# SSE 订阅（需在注入帧之前订阅；不重放历史）
+GET /api/v1/sessions/{sessionId}/stream
+
+# 结束会话
+POST /api/v1/sessions/{sessionId}/end   { "reason": "COMPLETED" }
 ```
 
-### 话术建议
-
-```bash
-POST /api/v1/advisor/suggest
-{
-  "ruleId": "RT-003",
-  "scenario": "客户要求减免"
-}
-```
-
-详细API文档见：[API.md](./doc/API.md)
+> 告警载荷**刻意不含通话原文**（前端日志/代理日志会留存），原文仅以脱敏片段落库，
+> 按 `violationId` 走审计查询。话术建议（Advisor Agent）为 P2 可选能力，当前未实现，
+> 因此**没有** `/api/v1/advisor/*` 接口。
 
 ---
 
@@ -183,25 +214,35 @@ Aegis/
 │   │   │   │   │   ├── model/     # 实体和值对象
 │   │   │   │   │   ├── decision/  # 决策结果
 │   │   │   │   │   └── rule/      # 规则引擎
-│   │   │   │   ├── agent/         # Agent实现
-│   │   │   │   │   ├── gate/      # 事前闸门
-│   │   │   │   │   ├── guard/     # 事中稽查
-│   │   │   │   │   └── advisor/   # 智能顾问
+│   │   │   │   ├── agent/          # 三个 Agent + 编排
+│   │   │   │   │   ├── gate/       # 事前闸门（precheck）
+│   │   │   │   │   ├── guard/      # 事中稽查（帧级窗口 + 二次确认）
+│   │   │   │   │   ├── audit/      # 事后质检（虚拟线程 + 异步报告）
+│   │   │   │   │   └── advisor/    # 智能顾问（P2 未实现，仅骨架）
 │   │   │   │   ├── infrastructure/ # 基础设施
-│   │   │   │   │   ├── outbox/    # Outbox模式
-│   │   │   │   │   ├── cache/     # 缓存
-│   │   │   │   │   └── llm/       # LLM集成
-│   │   │   │   └── api/           # REST API
+│   │   │   │   │   ├── outbox/     # Outbox 模式（失败投递补偿）
+│   │   │   │   │   ├── cache/      # 黑名单两级缓存（Caffeine + Redis）
+│   │   │   │   │   ├── limiter/    # 多维频次限流（Redis Lua）
+│   │   │   │   │   ├── ledger/     # 决策留痕 + 片段脱敏
+│   │   │   │   │   ├── matcher/    # AC 自动机
+│   │   │   │   │   ├── session/    # 会话编排 + SSE 告警流
+│   │   │   │   │   ├── violation/  # 告警落库
+│   │   │   │   │   ├── metrics/    # Micrometer 业务指标
+│   │   │   │   │   └── llm/        # LLM 集成（接口 + 降级）
+│   │   │   │   ├── rule/           # 规则执行与版本目录
+│   │   │   │   ├── api/            # REST API + SSE + 统一异常
+│   │   │   │   └── config/         # 跨切面配置
 │   │   │   └── resources/
-│   │   │       ├── rules/         # YAML规则文件
+│   │   │       ├── rules/          # 事前/事中/质检 DRL
+│   │   │       ├── META-INF/spring/ # 自动配置注册（Redis 相关 Bean）
 │   │   │       └── application.yml
-│   │   └── test/
-│   └── pom.xml
-├── doc/                           # 文档
-│   ├── Aegis_技术方案v1.0.md
-│   ├── API.md
-│   ├── DESIGN.md
-│   └── 参考_*.md
+│   │   └── test/                   # 289 个用例（含端到端贯通）
+│   ├── pom.xml
+│   └── prometheus.yml              # Prometheus 抓取配置
+├── doc/                            # 文档
+│   ├── 实施日志.md                  # 分阶段实现记录（决策/审查/验证）
+│   └── 任务拆分.md                  # 任务清单与进度                  # 最新目录结构（注：文件在仓库根目录）
+├── 项目结构.md                      # 最新目录结构（以此为准）
 └── README.md
 ```
 
@@ -211,22 +252,31 @@ Aegis/
 
 ### 规则引擎
 
-**编译与执行分离**：YAML规则在加载时编译成Predicate对象树，运行时零解析开销。
+三个阶段的规则都是 **Drools DRL**（`precheck.drl` / `guard.drl` / `quality.drl`），
+由 `RuleBaseCatalog` 按版本号加载成独立 `KieBase`：
 
-```yaml
-- id: PC-001
-  name: 禁呼时段
-  when:
-    field: callTime.localHour
-    op: notBetween
-    value: [8, 21]
-  message: "当前时间不在允许外呼时段（8:00-21:00）"
-  actions: [BLOCK]
+- 版本固定为 `aegis.rule-engine.version`，灰度比例 `gray-percent` 控制新版本流量占比；
+- 会话创建即固化版本，事中与事后复用同一版本（端到端测试覆盖）；
+- 未知版本在提交期 fail-fast（HTTP 422），避免"整批会话失败"被误判成数据质量问题；
+- 规则语义由 `QualityRuleContractTest` / `PrecheckRuleContractTest` 用边界用例钉死
+  （如质检时长恰好 30 秒不触发 QA-003）。
+
+示例（事前闸门禁呼时段）：
+
+```java
+rule "PC-001 禁呼时段"
+when
+    $f : PrecheckFact(localHour < 8 || localHour > 21)
+then
+    insert(new RuleHit("PC-001", Severity.HIGH, "当前时间不在允许外呼时段（8:00-21:00）", ...));
+end
 ```
 
 ### AC自动机
 
-200+条禁语规则，使用Aho-Corasick算法实现O(n)多模式匹配，一次扫描完成所有匹配。
+禁语热词表可配置（`aegis.agent.guard.hotwords`，当前示例 6 条），使用 Aho-Corasick
+实现 O(n) 多模式匹配：一次扫描完成全部匹配，UTF-16 偏移可直接用于前端高亮。
+命中热词只是"可疑"，最终告警仍由 DRL 规则判定。
 
 ### Outbox模式
 
@@ -254,27 +304,31 @@ public record Block(
 
 ---
 
-## 📊 性能指标（开发中）
+## 📊 性能指标
 
-| 指标 | 目标 | 当前 |
+| 指标 | 目标 | 现状 |
 |------|------|------|
-| 事前闸门 P99延迟 | < 50ms | 待测试 |
-| 事中稽查响应时间 | < 500ms | 待测试 |
-| 单机并发会话数 | > 100 | 待测试 |
+| 事前闸门 P99 延迟 | < 50ms | 规则内存执行（Drools + 版本化 DRL），由 `aegis_precheck_duration_seconds` 直方图持续观测 |
+| 事中稽查响应时间 | < 500ms | AC 自动机初筛 < 1ms；LLM 二次确认异步、有超时与预算上限，降级时记 `outcome="degraded"` |
+| 频次限流 | P99 < 5ms | Redis Lua 单次往返（`INCR` + `EXPIRE` 原子），Redis 故障时 fail-open 并标记 `degraded` |
+| 黑名单查询 | P99 < 2ms | L1 Caffeine 命中为进程内查表；L2 为单次 Lua（三态） |
+| 单机并发会话 | > 100 | 会话级帧内串行（含 ≤3s LLM 调用），虚拟线程承载；上限 `aegis.session.max-sessions` |
+
+> 未做压测（无生产环境），上表是**设计目标 + 已实现的观测口径**，不是实测值。
 
 ---
 
 ## 🔄 开发计划
 
 - [x] Day 1: 项目脚手架 + 领域模型
-- [ ] Day 2: 规则引擎 + 谓词编译器
-- [ ] Day 3: 事前闸门 + 决策留痕
-- [ ] Day 4: AC自动机 + 滑动窗口
-- [ ] Day 5: Guard Agent + SSE推送
-- [ ] Day 6: Advisor Agent（可选）
-- [ ] Day 7: 事后质检 + 虚拟线程
-- [ ] Day 8: Prometheus + Grafana
-- [ ] Day 9: 文档 + 测试
+- [x] Day 2: 规则引擎 + 谓词编译器（DRL + 版本灰度 + 契约测试）
+- [x] Day 3: 事前闸门 + 决策留痕（Outbox）+ 频次限流 + 黑名单缓存
+- [x] Day 4: AC自动机 + 滑动窗口（UTF-16 偏移、失败指针、热词）
+- [x] Day 5: Guard Agent + SSE 推送 + 告警落库
+- [x] Day 7: 事后质检 + 虚拟线程（异步任务 + 报告）
+- [x] Day 8: Prometheus 指标（Grafana 面板未做，属演示层）
+- [x] Day 9: 文档 + 端到端集成测试
+- [ ] Day 6: Advisor Agent（P2 可选，RAG + LLM 话术推荐）
 - [ ] Day 10: 简历更新 + 投递
 
 ---
