@@ -144,7 +144,8 @@ docker run -d --name prometheus -p 9090:9090 \
 > **黑名单与频次限流均已接入事前闸门**，均按 fail-closed 处理：
 > - 黑名单：多维度主体（`case:<caseId>` / `name:<姓名>` / `phone:<号码>`，任一命中即拦），
 >   `BLOCKED` 与 `UNKNOWN` 都拦（规则 PC-003/PC-004）；
-> - 频次：服务端计数超限即 `BLOCK`（PC-005），不依赖调用方自报的 `todayCallCount`；
+> - 频次：案件 / 号码 / 坐席三档维度，每档「每日 N 次 + 每 M 小时 K 次」，超限即 `BLOCK`（PC-005），
+>   不依赖调用方自报的 `todayCallCount`；同号码另有最小呼叫间隔（`SET NX EX` 占位，默认 120 分钟）；
 >   存储故障时默认也拦（`aegis.limiter.precheck.fail-closed-on-error=true`）。
 >
 > 唯一例外：对应 Bean 不存在（未部署 Redis 能力）时按"能力未启用"处理 —— 没部署不等于查不到。

@@ -82,12 +82,26 @@ aegis:
   limiter:
     # 事前闸门的频次规则（服务端计数，不依赖调用方自报次数）
     precheck:
-      # 同一案件每日外呼上限；达到即 BLOCK（规则 PC-005）
-      daily-case-limit: 3
-      # 业务时区：每日窗口按本地零点切分（避免 UTC 偏移跨天误判）
+      # 业务时区：日界与"每 M 小时"窗口都按本地时间切分（避免 UTC 跨天误判）
       zone: Asia/Shanghai
       # 限流存储故障时：true = 也拦截（fail-closed，防高频骚扰/客诉）；false = 放行并标记 degraded
       fail-closed-on-error: true
+      # 案件维度：同一案件每日 3 次、每 3 小时 2 次
+      case:
+        daily-limit: 3
+        window-hours: 3
+        window-limit: 2
+      # 号码维度：同一号码每日 2 次、每 3 小时 1 次；两次呼叫间隔至少 120 分钟
+      phone:
+        daily-limit: 2
+        window-hours: 3
+        window-limit: 1
+        min-interval-minutes: 120
+      # 坐席维度：同一坐席每日 60 次、每小时 12 次（防单人狂打）
+      agent:
+        daily-limit: 60
+        window-hours: 1
+        window-limit: 12
     key-prefix: freq
     # 窗口结束后保留 grace 秒，避免"窗口末尾写入、边界一到就被清空"的竞态
     ttl-grace-seconds: 60

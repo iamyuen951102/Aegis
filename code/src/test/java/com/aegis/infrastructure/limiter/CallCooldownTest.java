@@ -1,0 +1,130 @@
+package com.aegis.infrastructure.limiter;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+
+/**
+ * 号码冷却：占位成功才放行；存储故障按 fail-closed 处理
+ *
+ * 与频次限流的区别在这里钉死：冷却只关心"距上次多久"，所以是 TTL 占位键，
+ * 不能用窗口计数器（窗口起点每次都在变，永远数不到 2）。
+ */
+class CallCooldownTest {
+
+    private static final Duration INTERVAL = Duration.ofMinutes(120);
+
+    @Test
+    void firstCallIsAllowedAndSecondOneWithinIntervalIsBlocked() {
+        FakeStore store = new FakeStore();
+        CallCooldown cooldown = new CallCooldown(store);
+
+        assertTrue(cooldown.allow("t1", "13800000000", INTERVAL));
+        assertFalse(cooldown.allow("t1", "13800000000", INTERVAL), "间隔内重复呼叫必须拒绝");
+        assertTrue(cooldown.allow("t1", "13900000000", INTERVAL), "不同号码互不影响");
+        assertTrue(cooldown.allow("t2", "13800000000", INTERVAL), "不同租户互不影响");
+    }
+
+    @Test
+    void expiredMarkerAllowsCallAgain() {
+        FakeStore store = new FakeStore();
+        CallCooldown cooldown = new CallCooldown(store);
+        assertTrue(cooldown.allow("t1", "13800000000", INTERVAL));
+
+        store.expireAll(); // 模拟 TTL 到期
+
+        assertTrue(cooldown.allow("t1", "13800000000", INTERVAL));
+    }
+
+    @Test
+    void storageFailureBlocksInsteadOfLettingCallsThrough() {
+        FakeStore store = new FakeStore();
+        store.fail = true;
+        CallCooldown cooldown = new CallCooldown(store);
+
+        assertFalse(cooldown.allow("t1", "13800000000", INTERVAL),
+                "存储不可用时不能放行：连续骚扰客户是红线");
+    }
+
+    @Test
+    void keyEscapesDelimiterSoSubjectsCannotCollide() {
+        FakeStore store = new FakeStore();
+        CallCooldown cooldown = new CallCooldown(store);
+
+        cooldown.allow("t:1", "p", INTERVAL);
+
+        assertTrue(store.keys.containsKey("cooldown:t%3A1:p"), store.keys.toString());
+    }
+
+    @Test
+    void rejectsInvalidArguments() {
+        CallCooldown cooldown = new CallCooldown(new FakeStore());
+
+        assertThrows(IllegalArgumentException.class, () -> cooldown.allow(" ", "p", INTERVAL));
+        assertThrows(IllegalArgumentException.class, () -> cooldown.allow("t1", " ", INTERVAL));
+        assertThrows(IllegalArgumentException.class, () -> cooldown.allow("t1", "p", Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> cooldown.allow("t1", "p", Duration.ofMinutes(-1)));
+    }
+
+    @Test
+    void redisStoreUsesSetIfAbsentWithTtl() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        @SuppressWarnings("unchecked")
+        ValueOperations<String, String> ops = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(ops);
+        when(ops.setIfAbsent(any(), eq("1"), any(Duration.class))).thenReturn(true);
+        RedisCooldownStore store = new RedisCooldownStore(redis);
+
+        assertTrue(store.markIfAbsent("cooldown:t1:p", INTERVAL));
+        verify(ops).setIfAbsent("cooldown:t1:p", "1", INTERVAL);
+    }
+
+    @Test
+    void redisNullResultIsTreatedAsFailure() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        @SuppressWarnings("unchecked")
+        ValueOperations<String, String> ops = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(ops);
+        when(ops.setIfAbsent(any(), any(), any(Duration.class))).thenReturn(null);
+        RedisCooldownStore store = new RedisCooldownStore(redis);
+
+        assertThrows(IllegalStateException.class, () -> store.markIfAbsent("cooldown:t1:p", INTERVAL));
+    }
+
+    /** 内存占位替身：模拟 SET NX EX */
+    private static final class FakeStore implements CooldownStore {
+
+        private final Map<String, Duration> keys = new ConcurrentHashMap<>();
+        private volatile boolean fail;
+
+        @Override
+        public boolean markIfAbsent(String key, Duration ttl) {
+            if (fail) {
+                throw new IllegalStateException("redis down");
+            }
+            synchronized (keys) {
+                if (keys.containsKey(key)) {
+                    return false;
+                }
+                keys.put(key, ttl);
+                return true;
+            }
+        }
+
+        private void expireAll() {
+            keys.clear();
+        }
+    }
+}

@@ -39,6 +39,36 @@ class PrecheckServiceTest {
     }
 
     @SuppressWarnings("unchecked")
+    /** 只返回给定冷却器的 ObjectProvider（Mockito mock 接口的默认方法会返回 null，故显式实现） */
+    private static final class CooldownProvider
+            implements ObjectProvider<com.aegis.infrastructure.limiter.CallCooldown> {
+        private final com.aegis.infrastructure.limiter.CallCooldown cooldown;
+
+        private CooldownProvider(com.aegis.infrastructure.limiter.CallCooldown cooldown) {
+            this.cooldown = cooldown;
+        }
+
+        @Override
+        public com.aegis.infrastructure.limiter.CallCooldown getObject(Object... args) {
+            return cooldown;
+        }
+
+        @Override
+        public com.aegis.infrastructure.limiter.CallCooldown getIfAvailable() {
+            return cooldown;
+        }
+
+        @Override
+        public com.aegis.infrastructure.limiter.CallCooldown getIfUnique() {
+            return cooldown;
+        }
+
+        @Override
+        public java.util.Iterator<com.aegis.infrastructure.limiter.CallCooldown> iterator() {
+            return java.util.List.of(cooldown).iterator();
+        }
+    }
+
     private static ObjectProvider<com.aegis.infrastructure.limiter.FrequencyLimiter> noLimiter() {
         ObjectProvider<com.aegis.infrastructure.limiter.FrequencyLimiter> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(null);
@@ -53,10 +83,13 @@ class PrecheckServiceTest {
         return provider;
     }
 
+    private static final PrecheckLimits LIMITS = new PrecheckLimits(
+            3, 3, 2, 2, 3, 1, 120, 60, 1, 12, java.time.ZoneId.of("Asia/Shanghai"), true);
+
     private PrecheckService service(ObjectProvider<BlacklistCache> cacheProvider) {
         return new PrecheckService(gateAgent, ledger, false,
                 com.aegis.infrastructure.metrics.AegisMetrics.noop(), cacheProvider, noLimiter(),
-                3, "Asia/Shanghai", true);
+                null, LIMITS);
     }
 
     private BlacklistState capturedState(PrecheckService service) {
@@ -146,7 +179,7 @@ class PrecheckServiceTest {
 
         PrecheckService service = new PrecheckService(gateAgent, ledger, false,
                 com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(null),
-                limiterProvider(limiter), 3, "Asia/Shanghai", true);
+                limiterProvider(limiter), null, LIMITS);
 
         service.precheck(command());
         verify(gateAgent).precheck(any(PrecheckCommand.class), any(), org.mockito.ArgumentMatchers.eq(true));
@@ -164,9 +197,49 @@ class PrecheckServiceTest {
 
         PrecheckService service = new PrecheckService(gateAgent, ledger, false,
                 com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(null),
-                limiterProvider(limiter), 3, "Asia/Shanghai", true);
+                limiterProvider(limiter), null, LIMITS);
 
         service.precheck(command());
+        verify(gateAgent).precheck(any(PrecheckCommand.class), any(), org.mockito.ArgumentMatchers.eq(true));
+    }
+
+    @Test
+    void phoneCooldownBlocksImmediateRecall() {
+        when(gateAgent.precheck(any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
+        com.aegis.infrastructure.limiter.CallCooldown cooldown =
+                mock(com.aegis.infrastructure.limiter.CallCooldown.class);
+        // 冷却中：不允许本次外呼
+        when(cooldown.allow(any(), any(), any())).thenReturn(false);
+
+        PrecheckService service = new PrecheckService(gateAgent, ledger, false,
+                com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(null), noLimiter(),
+                new CooldownProvider(cooldown), LIMITS);
+
+        service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, false, null,
+                "张三", "13800000000"));
+        verify(gateAgent).precheck(any(PrecheckCommand.class), any(), org.mockito.ArgumentMatchers.eq(true));
+        verify(cooldown).allow(org.mockito.ArgumentMatchers.eq("demo"),
+                org.mockito.ArgumentMatchers.eq("13800000000"), any());
+    }
+
+    @Test
+    void agentDimensionExceededBlocksEvenWhenCaseIsClear() {
+        when(gateAgent.precheck(any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
+        com.aegis.infrastructure.limiter.FrequencyLimiter limiter =
+                mock(com.aegis.infrastructure.limiter.FrequencyLimiter.class);
+        // 案件维度放行，坐席维度超限（同一坐席狂打不同案件）
+        when(limiter.check(any(), org.mockito.ArgumentMatchers.startsWith("case:"), any()))
+                .thenReturn(new com.aegis.infrastructure.limiter.FrequencyDecision(true, false, java.util.List.of()));
+        when(limiter.check(any(), org.mockito.ArgumentMatchers.startsWith("agent:"), any()))
+                .thenReturn(new com.aegis.infrastructure.limiter.FrequencyDecision(false, false, java.util.List.of()));
+
+        PrecheckService service = new PrecheckService(gateAgent, ledger, false,
+                com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(null),
+                limiterProvider(limiter), null, LIMITS);
+
+        service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, false, null, null, null));
         verify(gateAgent).precheck(any(PrecheckCommand.class), any(), org.mockito.ArgumentMatchers.eq(true));
     }
 

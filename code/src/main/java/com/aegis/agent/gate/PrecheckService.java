@@ -4,13 +4,14 @@ import com.aegis.infrastructure.ledger.DecisionLedgerService;
 import com.aegis.infrastructure.ledger.LedgerContext;
 import com.aegis.infrastructure.cache.BlacklistCache;
 import com.aegis.infrastructure.cache.BlacklistState;
+import com.aegis.infrastructure.limiter.CallCooldown;
 import com.aegis.infrastructure.limiter.FrequencyDecision;
 import com.aegis.infrastructure.limiter.FrequencyLimiter;
 import com.aegis.infrastructure.limiter.FrequencyRule;
 import com.aegis.infrastructure.limiter.FrequencyWindows;
 import com.aegis.infrastructure.metrics.AegisMetrics;
-import java.time.LocalDate;
-import java.time.ZoneId;
+import java.time.Duration;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.beans.factory.ObjectProvider;
@@ -40,9 +41,8 @@ public class PrecheckService {
     /** 可为 null（单测轻量装配）：null 表示"没接黑名单能力"，不是"查询失败" */
     private final ObjectProvider<BlacklistCache> blacklistCache;
     private final ObjectProvider<FrequencyLimiter> frequencyLimiter;
-    private final int dailyCaseLimit;
-    private final ZoneId businessZone;
-    private final boolean limiterFailClosed;
+    private final ObjectProvider<CallCooldown> callCooldown;
+    private final PrecheckLimits limits;
 
     @Autowired
     public PrecheckService(
@@ -52,23 +52,23 @@ public class PrecheckService {
             AegisMetrics metrics,
             ObjectProvider<BlacklistCache> blacklistCache,
             ObjectProvider<FrequencyLimiter> frequencyLimiter,
-            @Value("${aegis.limiter.precheck.daily-case-limit:3}") int dailyCaseLimit,
-            @Value("${aegis.limiter.precheck.zone:Asia/Shanghai}") String businessZone,
-            @Value("${aegis.limiter.precheck.fail-closed-on-error:true}") boolean limiterFailClosed) {
+            ObjectProvider<CallCooldown> callCooldown,
+            PrecheckLimits limits) {
         this.gateAgent = gateAgent;
         this.ledgerService = ledgerService;
         this.ledgerEnabled = ledgerEnabled;
         this.metrics = metrics;
         this.blacklistCache = blacklistCache;
         this.frequencyLimiter = frequencyLimiter;
-        this.dailyCaseLimit = dailyCaseLimit;
-        this.businessZone = ZoneId.of(businessZone);
-        this.limiterFailClosed = limiterFailClosed;
+        this.callCooldown = callCooldown;
+        this.limits = limits;
     }
 
     /** 轻量装配（单测用）：不接指标注册表 */
     public PrecheckService(GateAgent gateAgent, DecisionLedgerService ledgerService, boolean ledgerEnabled) {
-        this(gateAgent, ledgerService, ledgerEnabled, AegisMetrics.noop(), null, null, 3, "Asia/Shanghai", true);
+        this(gateAgent, ledgerService, ledgerEnabled, AegisMetrics.noop(), null, null, null,
+                new PrecheckLimits(3, 3, 2, 2, 3, 1, 120, 60, 1, 12,
+                        java.time.ZoneId.of("Asia/Shanghai"), true));
     }
 
     public GateDecision precheck(PrecheckCommand command) {
@@ -154,20 +154,53 @@ public class PrecheckService {
      * 频次失守直接导致高频骚扰与客诉；如需改成放行，显式置 false。
      */
     private boolean isFrequencyExceeded(PrecheckCommand command) {
-        if (frequencyLimiter == null) {
-            return false;
+        boolean exceeded = false;
+        if (frequencyLimiter != null) {
+            FrequencyLimiter limiter = frequencyLimiter.getIfAvailable();
+            if (limiter != null) {
+                ZonedDateTime now = ZonedDateTime.now(limits.zone());
+                // 案件维度：同一债务人可能有多个案件，案件维度只约束"这一案"
+                exceeded |= exceeded(limiter, command, "case", "case:" + command.caseId(), now,
+                        limits.caseDaily(), limits.caseWindowHours(), limits.caseWindowLimit());
+                if (hasText(command.phone())) {
+                    exceeded |= exceeded(limiter, command, "phone", "phone:" + command.phone().trim(), now,
+                            limits.phoneDaily(), limits.phoneWindowHours(), limits.phoneWindowLimit());
+                }
+                if (hasText(command.agentId())) {
+                    exceeded |= exceeded(limiter, command, "agent", "agent:" + command.agentId().trim(), now,
+                            limits.agentDaily(), limits.agentWindowHours(), limits.agentWindowLimit());
+                }
+            }
         }
-        FrequencyLimiter limiter = frequencyLimiter.getIfAvailable();
-        if (limiter == null) {
-            return false;
+        // 同号码最小间隔：与"窗口内次数"是两件事（见 CallCooldown 类注释）
+        if (hasText(command.phone()) && callCooldown != null) {
+            CallCooldown cooldown = callCooldown.getIfAvailable();
+            if (cooldown != null && limits.phoneMinIntervalMinutes() > 0) {
+                exceeded |= !cooldown.allow(command.tenantId(), command.phone().trim(), limits.phoneMinInterval());
+            }
         }
-        FrequencyRule rule = FrequencyWindows.daily("case-daily", dailyCaseLimit,
-                LocalDate.now(businessZone), businessZone);
-        FrequencyDecision decision = limiter.check(command.tenantId(), command.caseId(), List.of(rule));
+        return exceeded;
+    }
+
+    /**
+     * 单维度判定：自然日 N 次 + 每 M 小时 K 次；存储降级时按配置决定是否拦截
+     */
+    private boolean exceeded(FrequencyLimiter limiter, PrecheckCommand command, String dimension,
+                             String subject, ZonedDateTime now, int dailyLimit, int windowHours,
+                             int windowLimit) {
+        List<FrequencyRule> rules = List.of(
+                FrequencyWindows.daily(dimension + "-daily", dailyLimit, now.toLocalDate(), limits.zone()),
+                FrequencyWindows.block(dimension + "-" + windowHours + "h", windowLimit, now,
+                        Duration.ofHours(windowHours)));
+        FrequencyDecision decision = limiter.check(command.tenantId(), subject, rules);
         if (!decision.allowed()) {
             return true;
         }
-        return decision.degraded() && limiterFailClosed;
+        return decision.degraded() && limits.failClosedOnError();
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
     }
 
     /** 指标标签用结论码（与 API 响应同一套文案，避免两处口径） */

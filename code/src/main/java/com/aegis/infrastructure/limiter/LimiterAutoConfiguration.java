@@ -24,12 +24,18 @@ import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
 @ConditionalOnBean(StringRedisTemplate.class)
 public class LimiterAutoConfiguration {
 
-    // TODO(Precheck 接入)：判定前调用 check，把 exceededDimensions() 映射成 BLOCK/WARN。
+    // 已接入 PrecheckService：超限 -> PC-005 BLOCK；同号码冷却 -> 同样按超限处理。
     @Bean
     public FrequencyLimiter frequencyLimiter(
             StringRedisTemplate redis,
             @Value("${aegis.limiter.key-prefix:freq}") String keyPrefix,
             @Value("${aegis.limiter.ttl-grace-seconds:60}") long ttlGraceSeconds) {
         return new RedisFrequencyLimiter(new RedisCounterStore(redis, ttlGraceSeconds), keyPrefix);
+    }
+
+    /** 同号码最小呼叫间隔（SET NX EX），存储不可用时按不放行处理 */
+    @Bean
+    public CallCooldown callCooldown(StringRedisTemplate redis) {
+        return new CallCooldown(new RedisCooldownStore(redis));
     }
 }

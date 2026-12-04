@@ -27,6 +27,24 @@ public final class FrequencyWindows {
     }
 
     /**
+     * 分区窗口：[当天零点 + n*length, +length)，按本地零点对齐切分
+     *
+     * 用于"M 小时 K 次"：例如 length=3h 时窗口为 00-03、03-06……。
+     * 注意这是**分区**而非滚动窗口（滚动窗口需跨桶读取，成本更高）；
+     * 分区窗口的已知代价：跨窗口边界的连续两次呼叫可能各自计入不同窗口。
+     */
+    public static FrequencyRule block(String dimension, int limit, ZonedDateTime moment,
+                                      java.time.Duration length) {
+        if (length == null || length.isZero() || length.isNegative()) {
+            throw new IllegalArgumentException("length must be positive");
+        }
+        ZonedDateTime dayStart = moment.truncatedTo(java.time.temporal.ChronoUnit.DAYS);
+        long index = java.time.Duration.between(dayStart, moment).dividedBy(length);
+        ZonedDateTime start = dayStart.plus(length.multipliedBy(index));
+        return new FrequencyRule(dimension, limit, start.toInstant(), start.plus(length).toInstant());
+    }
+
+    /**
      * 自然小时窗口：[该小时整点, 下一小时整点)
      */
     public static FrequencyRule hourly(String dimension, int limit, ZonedDateTime moment) {
