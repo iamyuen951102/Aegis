@@ -1,0 +1,283 @@
+package com.aegis.infrastructure.matcher;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * Aho-Corasick 多模式匹配（事中稽查禁语初筛）
+ *
+ * 为什么不用正则逐条 {@code matches}：
+ * 1. **扫描复杂度**：AC 为 O(n + 命中数)，与模式数量无关；N 条禁语逐个跑正则最坏是 O(N·n)，
+ *    且 200+ 条禁语在 500ms 稽查预算内不可控。
+ * 2. **定位能力**：正则只能回答"是否出现"，AC 能给出每条命中的起止下标，
+ *    告警需要告诉业务"第几个字到第几个字"。
+ * 3. **职责边界**：模式库（禁语词表）由规则/配置侧提供，本类只做**字面量**多模式匹配，
+ *    不做语义判定；语义判定仍由 DRL 规则负责（DRL 是规则唯一作者格式）。
+ *
+ * 语境排除（contextDeny）：
+ * 命中本身不等于违规。"上门" 在"预约上门服务"里是合法业务用语；"你再不还我就上门"
+ * 出现在"客户说"之后是坐席复述客户原话而非坐席威胁。因此每个命中都要经过一次
+ * 语境检查：**仅在同句范围内**（句读符 {@code 。！？；!?;\n\r}）查找排除短语，
+ * 命中即抑制该条。取舍与 {@code rules/guard.drl} 的注释一致 —— 宁可漏报不误报。
+ *
+ * 大小写：构建与匹配时都做逐字符 {@link Character#toLowerCase(char)} 归一化，
+ * 下标保持一对一，因此 {@link MatchResult#snippet(String)} 取到的始终是原文本片段。
+ * 已知局限：不做 Unicode 多字符 case folding（如 ß/İ），中文场景无影响。
+ *
+ * 线程安全：构建完成后所有字段只读，可被多线程共享（Guard 阶段按会话并发调用）。
+ */
+public final class AhoCorasickMatcher {
+
+    /** 起始下标升序，同起点最长优先（{@code endPos} 降序） */
+    private static final Comparator<MatchResult> MATCH_ORDER =
+            Comparator.comparingInt(MatchResult::startPos)
+                    .thenComparing(Comparator.comparingInt(MatchResult::endPos).reversed());
+
+    /**
+     * 默认语境排除短语
+     *
+     * 两组来源：
+     * 1. 说话人归属 —— 坐席复述/转述客户原话，不构成坐席违规（对应 guard.drl 的 contextDeny）；
+     * 2. "上门" 的合法业务搭配 —— 预约上门、上门服务等。
+     */
+    public static final List<String> DEFAULT_CONTEXT_DENY = List.of(
+            "客户方陈述",
+            "客户说",
+            "复述原话",
+            "预约上门",
+            "上门服务",
+            "上门取件",
+            "上门维修",
+            "上门拜访");
+
+    /** 句子边界字符：语境检查只在本句内进行 */
+    private static final char[] SENTENCE_BOUNDARIES = {'。', '！', '？', '；', '!', '?', ';', '\n', '\r'};
+
+    /** 超长句（无句读符）时的语境检查兜底半径：只看命中前后各 40 字 */
+    private static final int CONTEXT_RADIUS = 40;
+
+    private final List<Node> nodes;
+    private final List<String> patterns;
+    private final List<String> denyContexts;
+
+    /** 用默认语境排除短语构建 */
+    public AhoCorasickMatcher(List<String> patterns) {
+        this(patterns, DEFAULT_CONTEXT_DENY);
+    }
+
+    /**
+     * @param patterns     禁语模式（字面量，不可为空白；重复项自动去重）
+     * @param contextDeny  语境排除短语；传空列表表示关闭语境排除（仅测试/自检场景）
+     */
+    public AhoCorasickMatcher(List<String> patterns, List<String> contextDeny) {
+        Objects.requireNonNull(patterns, "patterns cannot be null");
+        this.patterns = normalizedPatterns(patterns);
+        if (this.patterns.isEmpty()) {
+            throw new IllegalArgumentException("patterns cannot be empty");
+        }
+        this.denyContexts = List.copyOf(Objects.requireNonNull(contextDeny, "contextDeny cannot be null"));
+        this.nodes = buildTrie(this.patterns);
+    }
+
+    /**
+     * 扫描文本，返回未被语境排除的全部命中
+     *
+     * 结果顺序：起始下标升序；同一下标时最长模式在前（"上门讨债" 先于 "上门"）。
+     *
+     * @param text 待扫描文本（可为空串）
+     */
+    public List<MatchResult> match(String text) {
+        Objects.requireNonNull(text, "text cannot be null");
+        if (text.isEmpty()) {
+            return List.of();
+        }
+        char[] probe = lowerCaseChars(text);
+        List<MatchResult> hits = new ArrayList<>();
+        int state = 0;
+        for (int i = 0; i < probe.length; i++) {
+            state = transition(state, probe[i]);
+            List<Integer> out = nodes.get(state).outputs;
+            for (int k = 0; k < out.size(); k++) {
+                int patternIndex = out.get(k);
+                int start = i + 1 - this.patterns.get(patternIndex).length();
+                if (!isSuppressedByContext(text, start, i + 1)) {
+                    hits.add(new MatchResult(this.patterns.get(patternIndex), start, i + 1));
+                }
+            }
+        }
+        hits.sort(MATCH_ORDER);
+        return List.copyOf(hits);
+    }
+
+    /** 模式数量（启动日志/指标用） */
+    public int patternCount() {
+        return patterns.size();
+    }
+
+    /** 语境排除短语（只读，便于日志与自检） */
+    public List<String> denyContexts() {
+        return denyContexts;
+    }
+
+    // ---------------------------------------------------------------- 构建
+
+    private static List<String> normalizedPatterns(List<String> patterns) {
+        LinkedHashSet<String> unique = new LinkedHashSet<>();
+        for (String pattern : patterns) {
+            if (pattern == null) {
+                throw new IllegalArgumentException("pattern cannot be null");
+            }
+            if (pattern.isBlank()) {
+                throw new IllegalArgumentException("pattern cannot be blank");
+            }
+            unique.add(pattern);
+        }
+        return List.copyOf(unique);
+    }
+
+    /**
+     * 建 Trie + BFS 建失败指针
+     *
+     * 失败指针的语义：当前串的最长真后缀对应节点。建指针时把失败节点的 outputs
+     * 合并进当前节点，匹配阶段就无需沿失败链回溯取输出，保证 O(n + 命中数)。
+     */
+    private static List<Node> buildTrie(List<String> patterns) {
+        List<Node> nodes = new ArrayList<>();
+        nodes.add(new Node());  // 0 号节点为根
+        for (int patternIndex = 0; patternIndex < patterns.size(); patternIndex++) {
+            char[] chars = lowerCaseChars(patterns.get(patternIndex));
+            int state = 0;
+            for (char c : chars) {
+                Integer next = nodes.get(state).children.get(c);
+                if (next == null) {
+                    nodes.add(new Node());
+                    next = nodes.size() - 1;
+                    nodes.get(state).children.put(c, next);
+                }
+                state = next;
+            }
+            nodes.get(state).outputs.add(patternIndex);
+        }
+
+        Deque<Integer> queue = new ArrayDeque<>();
+        for (Integer child : nodes.get(0).children.values()) {
+            nodes.get(child).fail = 0;
+            queue.add(child);
+        }
+        while (!queue.isEmpty()) {
+            int current = queue.poll();
+            Node node = nodes.get(current);
+            for (Map.Entry<Character, Integer> entry : node.children.entrySet()) {
+                char c = entry.getKey();
+                int child = entry.getValue();
+                int fail = node.fail;
+                while (fail != 0 && !nodes.get(fail).children.containsKey(c)) {
+                    fail = nodes.get(fail).fail;
+                }
+                Integer failChild = nodes.get(fail).children.get(c);
+                nodes.get(child).fail = (failChild == null || failChild == child) ? 0 : failChild;
+                nodes.get(child).outputs.addAll(nodes.get(nodes.get(child).fail).outputs);
+                queue.add(child);
+            }
+        }
+        return List.copyOf(nodes);
+    }
+
+    /** 状态转移：沿失败链回退直到能消化当前字符（根节点兜底） */
+    private int transition(int state, char c) {
+        int current = state;
+        while (true) {
+            Integer next = nodes.get(current).children.get(c);
+            if (next != null) {
+                return next;
+            }
+            if (current == 0) {
+                return 0;
+            }
+            current = nodes.get(current).fail;
+        }
+    }
+
+    private static char[] lowerCaseChars(String text) {
+        char[] chars = new char[text.length()];
+        for (int i = 0; i < chars.length; i++) {
+            chars[i] = Character.toLowerCase(text.charAt(i));
+        }
+        return chars;
+    }
+
+    // ---------------------------------------------------------------- 语境排除
+
+    private boolean isSuppressedByContext(String text, int start, int end) {
+        if (denyContexts.isEmpty()) {
+            return false;
+        }
+        int from = sentenceStart(text, start);
+        int to = sentenceEnd(text, end);
+        if (to - from > CONTEXT_RADIUS * 2) {
+            // 无句读符的超长句：只检查命中邻近区域，避免一次命中扫全篇
+            from = Math.max(from, start - CONTEXT_RADIUS);
+            to = Math.min(to, end + CONTEXT_RADIUS);
+        }
+        for (String deny : denyContexts) {
+            if (containsIgnoreCase(text, from, to, deny)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 向前找本句起点（越过句读符） */
+    private static int sentenceStart(String text, int start) {
+        int index = start - 1;
+        while (index >= 0 && !isBoundary(text.charAt(index))) {
+            index--;
+        }
+        return index + 1;
+    }
+
+    /** 向后找本句终点（含句读符） */
+    private static int sentenceEnd(String text, int end) {
+        int index = end;
+        while (index < text.length() && !isBoundary(text.charAt(index))) {
+            index++;
+        }
+        return Math.min(text.length(), index + 1);
+    }
+
+    private static boolean isBoundary(char c) {
+        for (char boundary : SENTENCE_BOUNDARIES) {
+            if (c == boundary) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 在 [from, to) 区间内做大小写不敏感的包含判断（不产生子串对象） */
+    private static boolean containsIgnoreCase(String text, int from, int to, String needle) {
+        int span = needle.length();
+        int last = to - span;
+        for (int i = from; i <= last; i++) {
+            if (text.regionMatches(true, i, needle, 0, span)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Trie 节点：子节点、失败指针、落在本节点的模式下标 */
+    private static final class Node {
+
+        private final Map<Character, Integer> children = new HashMap<>(2);
+        private final List<Integer> outputs = new ArrayList<>(2);
+        private int fail;
+    }
+}
