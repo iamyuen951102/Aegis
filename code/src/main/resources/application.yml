@@ -80,6 +80,14 @@ aegis:
 
   # 频次限流（Redis 计数；Redis 不可用时降级放行，红线仍由事前闸门 DRL 兜住）
   limiter:
+    # 事前闸门的频次规则（服务端计数，不依赖调用方自报次数）
+    precheck:
+      # 同一案件每日外呼上限；达到即 BLOCK（规则 PC-005）
+      daily-case-limit: 3
+      # 业务时区：每日窗口按本地零点切分（避免 UTC 偏移跨天误判）
+      zone: Asia/Shanghai
+      # 限流存储故障时：true = 也拦截（fail-closed，防高频骚扰/客诉）；false = 放行并标记 degraded
+      fail-closed-on-error: true
     key-prefix: freq
     # 窗口结束后保留 grace 秒，避免"窗口末尾写入、边界一到就被清空"的竞态
     ttl-grace-seconds: 60

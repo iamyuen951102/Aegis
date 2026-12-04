@@ -16,6 +16,8 @@ import jakarta.validation.constraints.Size;
  * @param localHour     本地小时（0-23），由调用方按案件时区换算后传入，必填
  * @param todayCallCount 该债务人今日已呼次数，必填
  * @param ruleVersion   可选：会话已固化的规则版本；为空时按租户灰度/默认版本选择
+ * @param debtorName    可选：债务人姓名（黑名单维度之一）
+ * @param phone         可选：被叫号码（黑名单维度之一；一个债务人可能有多个案件/号码）
  */
 public record PrecheckRequest(
         @NotBlank(message = "tenantId is required")
@@ -41,6 +43,12 @@ public record PrecheckRequest(
         boolean inBlacklist,
 
         @Size(max = 32, message = "ruleVersion too long")
-        String ruleVersion
+        String ruleVersion,
+
+        @Size(max = 64, message = "debtorName too long")
+        String debtorName,
+
+        @Size(max = 32, message = "phone too long")
+        String phone
 ) {
 }

@@ -12,6 +12,15 @@ public record PrecheckCommand(
         int localHour,
         int todayCallCount,
         boolean inBlacklist,
-        String requestedRuleVersion
+        String requestedRuleVersion,
+        String debtorName,
+        String phone
 ) {
+
+    /** 兼容旧调用（无姓名/号码）：黑名单只按案件维度查 */
+    public PrecheckCommand(String tenantId, String caseId, String agentId, int localHour,
+                           int todayCallCount, boolean inBlacklist, String requestedRuleVersion) {
+        this(tenantId, caseId, agentId, localHour, todayCallCount, inBlacklist,
+                requestedRuleVersion, null, null);
+    }
 }

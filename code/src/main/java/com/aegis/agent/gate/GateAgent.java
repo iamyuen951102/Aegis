@@ -60,6 +60,17 @@ public class GateAgent {
      * ——放行一个"不确定是否在名单里"的号码，代价是客诉；拦错只是少打一通。
      */
     public GateDecision precheck(PrecheckCommand command, BlacklistState blacklistState) {
+        return precheck(command, blacklistState, false);
+    }
+
+    /**
+     * 带黑名单三态 + 服务端频次判定
+     *
+     * 频次超限由 {@code FrequencyLimiter} 计数得出，与调用方自报的 todayCallCount 相互独立
+     * （自报值可被绕过，服务端计数不能），两者任一触限即 BLOCK。
+     */
+    public GateDecision precheck(PrecheckCommand command, BlacklistState blacklistState,
+                                 boolean frequencyExceeded) {
         String version = resolveVersion(command.tenantId(), command.requestedRuleVersion());
         PrecheckFact fact = new PrecheckFact(
                 command.tenantId(),
@@ -68,7 +79,8 @@ public class GateAgent {
                 command.localHour(),
                 command.todayCallCount(),
                 command.inBlacklist(),
-                blacklistState);
+                blacklistState,
+                frequencyExceeded);
 
         List<RuleHit> hits = ruleExecutionService.evaluate(version, fact);
         DecisionResult result = DecisionAggregator.aggregate(hits);

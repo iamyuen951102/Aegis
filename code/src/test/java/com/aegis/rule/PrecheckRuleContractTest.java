@@ -55,9 +55,9 @@ class PrecheckRuleContractTest {
                 .sorted()
                 .toList();
 
-        assertEquals(List.of("PC-001", "PC-002", "PC-003", "PC-004"),
+        assertEquals(List.of("PC-001", "PC-002", "PC-003", "PC-004", "PC-005"),
                 ruleIds.stream().filter(id -> id.startsWith("PC-")).toList());
-        assertEquals(11, ruleIds.size(), "PC(4) + RT(4) + QA(3)");
+        assertEquals(12, ruleIds.size(), "PC(5) + RT(4) + QA(3)");
     }
 
     @Test
@@ -109,6 +109,18 @@ class PrecheckRuleContractTest {
         assertTrue(service.evaluate(
                 fact(12, 0, com.aegis.infrastructure.cache.BlacklistState.CLEAR)).isEmpty(),
                 "CLEAR 不应触发任何黑名单规则");
+    }
+
+    @Test
+    void pc005BlocksWhenServerSideFrequencyExceeded() {
+        // 服务端计数超限：即使调用方自报 todayCallCount=0 也必须拦
+        PrecheckFact fact = new PrecheckFact("demo", "case-1", "agent-1", 10, 0, false,
+                com.aegis.infrastructure.cache.BlacklistState.CLEAR, true);
+
+        List<RuleHit> hits = service.evaluate(fact);
+
+        assertEquals(List.of("PC-005"), ids(hits));
+        assertEquals(Severity.BLOCK, hits.get(0).severity());
     }
 
     @Test

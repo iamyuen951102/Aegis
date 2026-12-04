@@ -141,9 +141,13 @@ docker run -d --name prometheus -p 9090:9090 \
 
 > 分位用**直方图桶**而不是客户端分位：`summary` 在多实例下只能被平均，`histogram_quantile` 才能正确聚合。
 >
-> **黑名单已接入事前闸门**：`BLOCKED` 与 `UNKNOWN` 都拦（fail-closed，规则 PC-003/PC-004）。
-> 唯一例外是 `BlacklistCache` Bean 不存在（未部署 Redis 能力）时按 `CLEAR` 处理 ——
-> 没部署不等于查不到。频次限流仍**只完成装配与单测**，尚未接入请求链路。
+> **黑名单与频次限流均已接入事前闸门**，均按 fail-closed 处理：
+> - 黑名单：多维度主体（`case:<caseId>` / `name:<姓名>` / `phone:<号码>`，任一命中即拦），
+>   `BLOCKED` 与 `UNKNOWN` 都拦（规则 PC-003/PC-004）；
+> - 频次：服务端计数超限即 `BLOCK`（PC-005），不依赖调用方自报的 `todayCallCount`；
+>   存储故障时默认也拦（`aegis.limiter.precheck.fail-closed-on-error=true`）。
+>
+> 唯一例外：对应 Bean 不存在（未部署 Redis 能力）时按"能力未启用"处理 —— 没部署不等于查不到。
 
 ---
 

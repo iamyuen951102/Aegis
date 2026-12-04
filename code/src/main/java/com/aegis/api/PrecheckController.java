@@ -42,7 +42,9 @@ public class PrecheckController {
                 request.localHour().intValue(),
                 request.todayCallCount().intValue(),
                 request.inBlacklist(),
-                request.ruleVersion());
+                request.ruleVersion(),
+                request.debtorName(),
+                request.phone());
         GateDecision decision = precheckService.precheck(command);
         return PrecheckResponse.from(decision);
     }

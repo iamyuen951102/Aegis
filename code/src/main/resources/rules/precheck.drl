@@ -50,3 +50,14 @@ when
   $f: PrecheckFact(blacklistState == BlacklistState.UNKNOWN)
 then
 end
+
+rule "PC-005 服务端频次超限"
+  @ruleId("PC-005")
+  @severity("BLOCK")
+  @message("该案件在窗口内的外呼次数已达上限（服务端计数，不受调用方自报次数影响）")
+  @legalBasis("互联网金融逾期债务催收自律公约 第7条（不得高频骚扰）")
+  @actions("BLOCK")
+when
+  $f: PrecheckFact(frequencyExceeded == true)
+then
+end

@@ -38,33 +38,52 @@ class PrecheckServiceTest {
         return new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, false, null);
     }
 
+    @SuppressWarnings("unchecked")
+    private static ObjectProvider<com.aegis.infrastructure.limiter.FrequencyLimiter> noLimiter() {
+        ObjectProvider<com.aegis.infrastructure.limiter.FrequencyLimiter> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(null);
+        return provider;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ObjectProvider<com.aegis.infrastructure.limiter.FrequencyLimiter> limiterProvider(
+            com.aegis.infrastructure.limiter.FrequencyLimiter limiter) {
+        ObjectProvider<com.aegis.infrastructure.limiter.FrequencyLimiter> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(limiter);
+        return provider;
+    }
+
+    private PrecheckService service(ObjectProvider<BlacklistCache> cacheProvider) {
+        return new PrecheckService(gateAgent, ledger, false,
+                com.aegis.infrastructure.metrics.AegisMetrics.noop(), cacheProvider, noLimiter(),
+                3, "Asia/Shanghai", true);
+    }
+
     private BlacklistState capturedState(PrecheckService service) {
         service.precheck(command());
         ArgumentCaptor<BlacklistState> captor = ArgumentCaptor.forClass(BlacklistState.class);
-        verify(gateAgent).precheck(any(PrecheckCommand.class), captor.capture());
+        verify(gateAgent).precheck(any(PrecheckCommand.class), captor.capture(), org.mockito.ArgumentMatchers.anyBoolean());
         return captor.getValue();
     }
 
     @Test
     void blockedStateIsPassedToRules() {
-        when(gateAgent.precheck(any(), any())).thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
+        when(gateAgent.precheck(any(), any(), org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
         BlacklistCache cache = mock(BlacklistCache.class);
-        when(cache.lookup("demo", "case-1")).thenReturn(BlacklistState.BLOCKED);
+        when(cache.lookup("demo", "case:case-1")).thenReturn(BlacklistState.BLOCKED);
 
-        PrecheckService service = new PrecheckService(gateAgent, ledger, false,
-                com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(cache));
+        PrecheckService service = service(provider(cache));
 
         assertEquals(BlacklistState.BLOCKED, capturedState(service));
     }
 
     @Test
     void unknownStateIsNotSilentlyTreatedAsClear() {
-        when(gateAgent.precheck(any(), any())).thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
+        when(gateAgent.precheck(any(), any(), org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
         BlacklistCache cache = mock(BlacklistCache.class);
-        when(cache.lookup("demo", "case-1")).thenReturn(BlacklistState.UNKNOWN);
+        when(cache.lookup("demo", "case:case-1")).thenReturn(BlacklistState.UNKNOWN);
 
-        PrecheckService service = new PrecheckService(gateAgent, ledger, false,
-                com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(cache));
+        PrecheckService service = service(provider(cache));
 
         // 拦截由规则 PC-004 完成；服务层绝不能把它改写成 CLEAR
         assertEquals(BlacklistState.UNKNOWN, capturedState(service));
@@ -72,17 +91,88 @@ class PrecheckServiceTest {
 
     @Test
     void missingCacheBeanMeansFeatureNotDeployedNotUnknown() {
-        when(gateAgent.precheck(any(), any())).thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
+        when(gateAgent.precheck(any(), any(), org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
 
-        PrecheckService service = new PrecheckService(gateAgent, ledger, false,
-                com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(null));
+        PrecheckService service = service(provider(null));
 
         assertEquals(BlacklistState.CLEAR, capturedState(service));
     }
 
     @Test
+    void anySubjectDimensionBlockedWins() {
+        when(gateAgent.precheck(any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
+        BlacklistCache cache = mock(BlacklistCache.class);
+        when(cache.lookup("demo", "case:case-1")).thenReturn(BlacklistState.CLEAR);
+        when(cache.lookup("demo", "phone:13800000000")).thenReturn(BlacklistState.BLOCKED);
+
+        PrecheckService service = service(provider(cache));
+        // 一个债务人多个案件/号码：任一维度命中即拦
+        service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, false, null,
+                "张三", "13800000000"));
+
+        ArgumentCaptor<BlacklistState> captor = ArgumentCaptor.forClass(BlacklistState.class);
+        verify(gateAgent).precheck(any(PrecheckCommand.class), captor.capture(),
+                org.mockito.ArgumentMatchers.anyBoolean());
+        assertEquals(BlacklistState.BLOCKED, captor.getValue());
+    }
+
+    @Test
+    void anySubjectDimensionUnknownYieldsUnknown() {
+        when(gateAgent.precheck(any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
+        BlacklistCache cache = mock(BlacklistCache.class);
+        when(cache.lookup("demo", "case:case-1")).thenReturn(BlacklistState.CLEAR);
+        when(cache.lookup("demo", "name:张三")).thenReturn(BlacklistState.UNKNOWN);
+
+        PrecheckService service = service(provider(cache));
+        service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, false, null,
+                "张三", null));
+
+        ArgumentCaptor<BlacklistState> captor = ArgumentCaptor.forClass(BlacklistState.class);
+        verify(gateAgent).precheck(any(PrecheckCommand.class), captor.capture(),
+                org.mockito.ArgumentMatchers.anyBoolean());
+        assertEquals(BlacklistState.UNKNOWN, captor.getValue(), "任一维度查不到即按 UNKNOWN fail-closed");
+    }
+
+    @Test
+    void frequencyExceededIsPassedToRules() {
+        when(gateAgent.precheck(any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
+        com.aegis.infrastructure.limiter.FrequencyLimiter limiter =
+                mock(com.aegis.infrastructure.limiter.FrequencyLimiter.class);
+        when(limiter.check(any(), any(), any())).thenReturn(
+                new com.aegis.infrastructure.limiter.FrequencyDecision(false, false, java.util.List.of()));
+
+        PrecheckService service = new PrecheckService(gateAgent, ledger, false,
+                com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(null),
+                limiterProvider(limiter), 3, "Asia/Shanghai", true);
+
+        service.precheck(command());
+        verify(gateAgent).precheck(any(PrecheckCommand.class), any(), org.mockito.ArgumentMatchers.eq(true));
+    }
+
+    @Test
+    void limiterDegradationIsFailClosedByDefault() {
+        when(gateAgent.precheck(any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
+        com.aegis.infrastructure.limiter.FrequencyLimiter limiter =
+                mock(com.aegis.infrastructure.limiter.FrequencyLimiter.class);
+        // degraded=true 表示存储故障；默认按超限处理（不能因 Redis 抖动就放行高频外呼）
+        when(limiter.check(any(), any(), any())).thenReturn(
+                new com.aegis.infrastructure.limiter.FrequencyDecision(true, true, java.util.List.of()));
+
+        PrecheckService service = new PrecheckService(gateAgent, ledger, false,
+                com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(null),
+                limiterProvider(limiter), 3, "Asia/Shanghai", true);
+
+        service.precheck(command());
+        verify(gateAgent).precheck(any(PrecheckCommand.class), any(), org.mockito.ArgumentMatchers.eq(true));
+    }
+
+    @Test
     void lightweightConstructorDefaultsToClear() {
-        when(gateAgent.precheck(any(), any())).thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
+        when(gateAgent.precheck(any(), any(), org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
 
         PrecheckService service = new PrecheckService(gateAgent, ledger, false);
 
