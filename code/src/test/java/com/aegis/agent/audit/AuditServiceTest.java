@@ -196,6 +196,79 @@ class AuditServiceTest {
         assertThrows(IllegalArgumentException.class, () -> synchronous(500, 0));
     }
 
+    @Test
+    void snapshotsDuringRunStayInSubmissionOrder() throws Exception {
+        // 不能只断言"最终顺序"：运行中的部分报告也必须是提交顺序的子序列
+        AuditService service = serviceWithVirtualThreads();
+        List<AuditSessionInput> inputs = IntStream.range(0, 60)
+                .mapToObj(i -> i % 3 == 0 ? violating("s-" + i) : compliant("s-" + i))
+                .toList();
+        List<String> submissionOrder = inputs.stream().map(AuditSessionInput::sessionId).toList();
+
+        AuditJob job = service.submit(new AuditRequest("tenant-a", inputs));
+        for (int i = 0; i < 400; i++) {
+            AuditJob snapshot = service.find(job.jobId()).orElseThrow();
+            List<String> seen = snapshot.results().stream().map(AuditSessionResult::sessionId).toList();
+            int previousIndex = -1;
+            for (String sessionId : seen) {
+                int index = submissionOrder.indexOf(sessionId);
+                assertTrue(index > previousIndex, "部分报告必须按提交顺序，实际: " + seen);
+                previousIndex = index;
+            }
+            if (snapshot.finished()) {
+                assertEquals(submissionOrder, seen, "完成后报告必须完整且有序");
+                return;
+            }
+            TimeUnit.MILLISECONDS.sleep(5);
+        }
+        throw new AssertionError("质检任务未在超时内完成");
+    }
+
+    @Test
+    void doesNotEvictOrBlockWhenAllJobsAreStillRunning() {
+        ManualExecutor executor = new ManualExecutor();
+        AuditService service = new AuditService(ruleExecutionService, versionSelector, executor, 500, 1);
+
+        // 驻留上限 1，但两个任务都还没跑：既不淘汰，也不能卡在淘汰循环里
+        AuditJob first = service.submit(new AuditRequest("tenant-a", List.of(compliant("s1"))));
+        AuditJob second = service.submit(new AuditRequest("tenant-a", List.of(compliant("s2"))));
+
+        assertEquals(2, service.retainedJobCount(), "正在跑的任务不能被淘汰");
+        assertEquals(AuditJobState.PENDING, service.find(first.jobId()).orElseThrow().state());
+        assertEquals(AuditJobState.PENDING, service.find(second.jobId()).orElseThrow().state());
+    }
+
+    @Test
+    void handlesFullBatchOfFiveHundredSessions() throws Exception {
+        AuditService service = serviceWithVirtualThreads();
+        List<AuditSessionInput> inputs = IntStream.range(0, 500)
+                .mapToObj(i -> i % 10 == 0 ? violating("s-" + i) : compliant("s-" + i))
+                .toList();
+
+        AuditJob job = awaitFinished(service, service.submit(new AuditRequest("tenant-a", inputs)));
+
+        assertEquals(500, job.processed());
+        assertEquals(500, job.results().size());
+        assertEquals(50, job.sessionsWithFindings());
+        assertEquals(0.1, job.findingRate());
+    }
+
+    /** 可手动排空的执行器：用于模拟"任务都在跑"的竞态 */
+    private static final class ManualExecutor implements java.util.concurrent.Executor {
+
+        private final List<Runnable> queued = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        @Override
+        public void execute(Runnable command) {
+            queued.add(command);
+        }
+
+        @SuppressWarnings("unused")
+        private int pending() {
+            return queued.size();
+        }
+    }
+
     // ---------------------------------------------------------------- 工具
 
     private static AuditService serviceWithVirtualThreads() {

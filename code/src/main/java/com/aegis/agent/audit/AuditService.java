@@ -35,9 +35,11 @@ import org.springframework.stereotype.Service;
  * 1. **规则是唯一判定口径**：本类不做任何"补规则"，只负责编排与汇总。
  * 2. **失败与通过严格区分**：解析失败（如时长为负）计入 {@code failed}，
  *    不产生"空结果=通过"的错觉；整批崩了才是 {@code FAILED}。
- * 3. **顺序稳定**：结果按提交顺序回填（并发完成顺序不影响报告），报告可直接 diff。
- * 4. **任务状态可查**：提交返回 {@code PENDING}，异步执行；同一 jobId 重复执行是幂等的
- *    （只有第一次从 PENDING/RUNNING 之外进入才会真正跑）。
+ * 3. **顺序稳定**：结果按**索引**回填（{@code Map<index, result>}），snapshot 按索引升序输出，
+ *    因此**运行中**的部分报告也是"提交顺序的子序列"，而不是"完成顺序"；
+ *    并发完成先后不影响报告可 diff 性。
+ * 4. **任务状态可查**：提交返回快照（正常异步执行器下为 {@code PENDING}；若注入同步执行器，
+ *    任务可能已跑完，快照直接是 {@code COMPLETED}）；同一 jobId 重复执行是幂等的。
  *
  * 当前报告只驻留内存（{@code max-retained-jobs} 上限，按完成时间淘汰），
  * 落库/导出列入遗留 —— 先保证"能查、能复现"，再谈持久化。
@@ -79,7 +81,7 @@ public class AuditService {
     /**
      * 提交批量质检任务（异步）
      *
-     * @return 任务快照（此刻为 PENDING）
+     * @return 任务快照（异步执行器下为 PENDING；注入同步执行器时可能已 COMPLETED）
      * @throws IllegalArgumentException 会话数超过上限（调用方应拆分批次）
      */
     public AuditJob submit(AuditRequest request) {
@@ -124,14 +126,15 @@ public class AuditService {
             for (int i = 0; i < futures.size(); i++) {
                 CompletableFuture<AuditSessionResult> future = futures.get(i);
                 try {
-                    job.results().set(i, future.join());
+                    job.results().put(i, future.join());
                 } catch (CompletionException e) {
                     // 单通解析/执行失败：计入 failed，不污染其他会话
                     job.failures().incrementAndGet();
                     log.warn("质检单通失败：job={} session={} cause={}",
                             jobId, sessions.get(i).sessionId(), e.getCause() == null ? e : e.getCause());
                 } finally {
-                    // processed = 实际跑过的会话数（成功 + 失败），否则报告会把"没跑成"漏掉
+                    // processed = 实际跑过的会话数（成功 + 失败）。
+                    // 先加 processed、再加 failures，保证观察到的快照恒满足 processed >= failed
                     job.processed().incrementAndGet();
                 }
             }
@@ -174,7 +177,8 @@ public class AuditService {
                     .min(Comparator.comparingLong(job -> job.completedAtNanos()))
                     .map(JobState::jobId);
             if (oldest.isEmpty()) {
-                // 没有已结束任务可淘汰：保留（宁可短暂超限，也不丢正在跑的任务）
+                // 没有已结束任务可淘汰（全在跑）：直接返回，宁可瞬时超限也不阻塞提交线程，
+                // 更不能淘汰正在执行的任务（等了很久的客户端会拿不到报告）
                 return;
             }
             jobs.remove(oldest.get());
@@ -192,7 +196,8 @@ public class AuditService {
         private final AtomicBoolean started = new AtomicBoolean();
         private final AtomicInteger processed = new AtomicInteger();
         private final AtomicInteger failures = new AtomicInteger();
-        private final List<AuditSessionResult> results;
+        /** 索引 -> 结果（索引 = 提交顺序）；用 Map 而非预填 null 的 List，避免部分完成时读成"完成顺序" */
+        private final ConcurrentMap<Integer, AuditSessionResult> results = new ConcurrentHashMap<>();
         private volatile AuditJobState state = AuditJobState.PENDING;
         private volatile Instant startedAt;
         private volatile Instant completedAt;
@@ -202,12 +207,6 @@ public class AuditService {
             this.jobId = jobId;
             this.request = request;
             this.ruleVersion = ruleVersion;
-            // 预分配占位，保证并发完成顺序不影响报告顺序
-            List<AuditSessionResult> placeholders = new ArrayList<>(request.sessions().size());
-            for (AuditSessionInput input : request.sessions()) {
-                placeholders.add(null);
-            }
-            this.results = java.util.Collections.synchronizedList(placeholders);
         }
 
         private boolean markRunning() {
@@ -250,7 +249,7 @@ public class AuditService {
             return failures;
         }
 
-        private List<AuditSessionResult> results() {
+        private ConcurrentMap<Integer, AuditSessionResult> results() {
             return results;
         }
 
@@ -260,7 +259,14 @@ public class AuditService {
         }
 
         private AuditJob snapshot() {
-            List<AuditSessionResult> done = results.stream().filter(Objects::nonNull).toList();
+            // 按索引升序收集：运行中也保证是"提交顺序的子序列"，而不是完成顺序
+            List<AuditSessionResult> done = new ArrayList<>(results.size());
+            for (int i = 0; i < request.sessions().size(); i++) {
+                AuditSessionResult result = results.get(i);
+                if (result != null) {
+                    done.add(result);
+                }
+            }
             int sessionsWithFindings = (int) done.stream().filter(result -> !result.passed()).count();
             return new AuditJob(jobId, request.tenantId(), ruleVersion, state, submittedAt, startedAt,
                     completedAt, request.sessions().size(), processed.get(), failures.get(),

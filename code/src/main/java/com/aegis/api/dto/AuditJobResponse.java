@@ -11,6 +11,8 @@ import java.util.List;
  *
  * {@code findingRate} 的分母是 {@code processed}（已质检数），不是 {@code total}：
  * 尚未处理完的任务不会因为"还没跑"而显得合规率更高。
+ * 但 {@code processed=0} 时该值为 0.0，表示"尚无数据"，**不是"全部合规"**——
+ * 前端必须先看 {@code state}，只在 COMPLETED/部分完成后再展示占比。
  *
  * @param jobId       任务
  * @param state       PENDING / RUNNING / COMPLETED / FAILED

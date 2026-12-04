@@ -58,6 +58,8 @@ public record AuditJob(
      * 有问题的会话占比（0..1，保留 4 位小数）
      *
      * 分母用 processed（已质检数），避免把"尚未处理"算成通过或失败。
+     * 注意：任务刚提交（processed=0）时返回 0.0 —— 语义是"尚无数据"，
+     * **不代表全部合规**；调用方应结合 {@link #state()} 判断（PENDING/RUNNING 时的占比无意义）。
      */
     public double findingRate() {
         if (processed == 0) {
