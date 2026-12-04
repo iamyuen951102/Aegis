@@ -27,7 +27,11 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
  * 与事前闸门（{@code /api/v1/precheck}）的分工：这里管"一通电话内"的转写注入与告警推送。
  *
  * 生命周期：创建（固化规则版本）-> 逐帧注入 transcript -> 订阅 SSE 收告警 -> 结束（COMPLETED/ABORTED）。
- * 会话结束后再注入返回 409，再订阅返回 404 —— 已关闭的会话不会"诈尸"产生新告警。
+ * 会话结束后再注入返回 404（会话已回收）；与结束并发的帧会拿到 409（会话非 ACTIVE），
+ * 两者语义不同：404 = 会话不存在，409 = 会话存在但已不可写入。
+ *
+ * SSE 不做历史重放：只在订阅之后的帧上推送告警。前端必须在开始注入 transcript 前建连；
+ * 错过的告警只能从 transcript 响应的 `alerts` 或落库记录（violation）补齐。 —— 已关闭的会话不会"诈尸"产生新告警。
  */
 @RestController
 @RequestMapping("/api/v1/sessions")

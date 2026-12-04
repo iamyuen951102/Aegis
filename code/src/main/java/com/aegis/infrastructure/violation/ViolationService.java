@@ -37,6 +37,8 @@ public class ViolationService {
         Instant now = Instant.now();
         for (GuardAlert alert : alerts) {
             String violationId = UlidCreator.getUlid().toString();
+            String actions = alert.actions().stream().map(Enum::name)
+                    .reduce((a, b) -> a + "," + b).orElse("");
             repository.save(new ViolationEntity(
                     violationId,
                     sessionId,
@@ -46,7 +48,8 @@ public class ViolationService {
                     alert.severity().name(),
                     truncate(alert.message(), 256),
                     truncate(alert.legalBasis(), 256),
-                    alert.actions().stream().map(Enum::name).reduce((a, b) -> a + "," + b).orElse(""),
+                    // actions 为枚举名拼接，理论上有长度上限；仍显式截断，避免新增动作后写库失败
+                    truncate(actions, 128),
                     alert.speaker().name(),
                     alert.windowSeq(),
                     SnippetMasker.mask(alert.snippet()),

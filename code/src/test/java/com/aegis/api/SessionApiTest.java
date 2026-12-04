@@ -191,16 +191,29 @@ class SessionApiTest {
     // ---------------------------------------------------------------- SSE
 
     @Test
-    void streamEntersAsyncModeAndCanBeClosed() throws Exception {
+    void streamDeliversAlertEventBeforeSessionEnd() throws Exception {
         String sessionId = createSession();
 
-        mockMvc.perform(get("/api/v1/sessions/{id}/stream", sessionId)
+        MvcResult streamResult = mockMvc.perform(get("/api/v1/sessions/{id}/stream", sessionId)
                         .accept(MediaType.TEXT_EVENT_STREAM))
                 .andExpect(request().asyncStarted())
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andReturn();
 
-        // 会话结束会 complete 掉所有订阅者，避免异步请求悬挂
+        // 订阅后再注入威胁帧：告警应先落库再写进同一个 SSE 响应
+        mockMvc.perform(post("/api/v1/sessions/{id}/transcript", sessionId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(transcriptBody("AGENT", "我明天上门找你。")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.alerts[0].ruleId").value("RT-001"));
+
+        // 会话结束会 complete 掉订阅者，异步响应随之落盘
         sessionManager.end(sessionId, false);
+
+        String body = streamResult.getResponse().getContentAsString();
+        assertTrue(body.contains("event:alert"), "SSE 事件名应为 alert，实际: " + body);
+        assertTrue(body.contains("RT-001"), "SSE 载荷应包含规则号，实际: " + body);
+        assertTrue(body.contains("\"violationId\""), "SSE 载荷应包含可审计的 violationId");
     }
 
     @Test

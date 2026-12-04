@@ -26,6 +26,7 @@ import com.aegis.rule.RuleExecutionService;
 import com.aegis.rule.RuleMetadataResolver;
 import com.aegis.rule.TenantGrayRouter;
 import com.aegis.rule.VersionSelector;
+import com.github.f4b6a3.ulid.UlidCreator;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -69,7 +70,8 @@ class SessionManagerTest {
             List<GuardAlert> alerts = invocation.getArgument(3);
             List<String> ids = new ArrayList<>(alerts.size());
             for (GuardAlert alert : alerts) {
-                ids.add("V-" + alert.ruleId() + "-" + alert.windowSeq());
+                // 真实 violationId 是 ULID，mock 也保持同一形状，避免测试里出现"假格式"
+                ids.add(UlidCreator.getUlid().toString());
             }
             return ids;
         });
@@ -137,6 +139,25 @@ class SessionManagerTest {
     }
 
     @Test
+    void subscribeAfterEndIsNotFound() {
+        String sessionId = newSession();
+        manager.end(sessionId, false);
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> manager.subscribe(sessionId, new FakeAlertStream()));
+
+        assertEquals(HttpStatus.NOT_FOUND, error.getStatusCode());
+    }
+
+    @Test
+    void subscribeUnknownSessionIsNotFound() {
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> manager.subscribe("01NOTEXIST", new FakeAlertStream()));
+
+        assertEquals(HttpStatus.NOT_FOUND, error.getStatusCode());
+    }
+
+    @Test
     void rejectsNonPositiveDedupeWindow() {
         GuardAgent guardAgent = new GuardAgent(ruleExecutionService, versionSelector,
                 new PassthroughGuardConfirmer(), GuardSettings.defaults(), Runnable::run);
@@ -158,10 +179,10 @@ class SessionManagerTest {
         assertEquals(1, outcome.published().size());
         PublishedAlert published = outcome.published().get(0);
         assertEquals("RT-001", published.alert().ruleId());
-        assertEquals("V-RT-001-1", published.violationId());
+        assertEquals(26, published.violationId().length(), "violationId 为 ULID");
         assertEquals(Speaker.AGENT, published.alert().speaker());
         assertEquals(1, stream.received.size());
-        assertEquals("V-RT-001-1", stream.received.get(0).violationId());
+        assertEquals(published.violationId(), stream.received.get(0).violationId());
         verify(violationService).record(eq("tenant-a"), eq("case-1"), eq(sessionId), anyList());
     }
 
