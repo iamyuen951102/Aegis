@@ -3,7 +3,7 @@ package com.aegis.api.admin;
 import com.aegis.api.dto.BlacklistMutationRequest;
 import com.aegis.api.dto.BlacklistView;
 import com.aegis.infrastructure.admin.BlacklistChangeLogEntity;
-import com.aegis.infrastructure.admin.BlacklistChangeLogService;
+import com.aegis.infrastructure.admin.BlacklistCommandService;
 import com.aegis.infrastructure.cache.BlacklistCache;
 import com.aegis.security.TenantAccessGuard;
 import io.swagger.v3.oas.annotations.Operation;
@@ -32,8 +32,9 @@ import org.springframework.web.server.ResponseStatusException;
  * （TenantAccessGuard）。审计操作者取服务端认证主体，请求体 operator 只是
  * mode=off 下的不可信 fallback（H-01 返工）。
  *
- * 一致性（M-03 返工）：先写审计意图，再改 Redis；Redis 失败时按 changeId 撤销审计，
- * 避免"名单已生效但没有变更记录"。
+ * 一致性（M-03 返工）：同一事务写审计 + 可执行命令，再逐条应用到 Redis；
+ * Redis 失败时命令保持 PENDING（带退避），接口 503，后台 worker 重试。
+ * 这样不会出现"名单已生效但没有记录"，也不会丢掉待生效的变更。
  */
 @RestController
 @RequestMapping("/api/v1/admin/blacklist")
@@ -43,14 +44,14 @@ public class BlacklistAdminController {
     private static final Logger log = LoggerFactory.getLogger(BlacklistAdminController.class);
 
     private final ObjectProvider<BlacklistCache> cacheProvider;
-    private final BlacklistChangeLogService changeLog;
+    private final BlacklistCommandService commandService;
     private final TenantAccessGuard tenantAccessGuard;
 
     public BlacklistAdminController(ObjectProvider<BlacklistCache> cacheProvider,
-                                    BlacklistChangeLogService changeLog,
+                                    BlacklistCommandService commandService,
                                     TenantAccessGuard tenantAccessGuard) {
         this.cacheProvider = cacheProvider;
-        this.changeLog = changeLog;
+        this.commandService = commandService;
         this.tenantAccessGuard = tenantAccessGuard;
     }
 
@@ -61,13 +62,10 @@ public class BlacklistAdminController {
         tenantAccessGuard.verifyTenant(tenantId);
         BlacklistCache cache = requireCache();
         String operator = operatorOf(request);
-        List<String> changeIds = changeLog.record(
+        List<String> commandIds = commandService.submit(
                 tenantId, request.subjects(), BlacklistChangeLogEntity.Action.ADD, operator);
-        try {
-            cache.add(tenantId, request.subjects());
-        } catch (RuntimeException e) {
-            rollback(changeIds, tenantId, request.subjects().size(), operator, e);
-        }
+        int applied = commandService.applyNow(commandIds, cache);
+        requireAllApplied(applied, commandIds.size(), "ADD", tenantId, operator);
         log.info("黑名单加入：tenant={} count={} operator={}", tenantId,
                 request.subjects().size(), operator);
         return view(cache, tenantId);
@@ -80,13 +78,10 @@ public class BlacklistAdminController {
         tenantAccessGuard.verifyTenant(tenantId);
         BlacklistCache cache = requireCache();
         String operator = operatorOf(request);
-        List<String> changeIds = changeLog.record(
+        List<String> commandIds = commandService.submit(
                 tenantId, request.subjects(), BlacklistChangeLogEntity.Action.REMOVE, operator);
-        try {
-            cache.remove(tenantId, request.subjects());
-        } catch (RuntimeException e) {
-            rollback(changeIds, tenantId, request.subjects().size(), operator, e);
-        }
+        int applied = commandService.applyNow(commandIds, cache);
+        requireAllApplied(applied, commandIds.size(), "REMOVE", tenantId, operator);
         log.info("黑名单移除：tenant={} count={} operator={}", tenantId,
                 request.subjects().size(), operator);
         return view(cache, tenantId);
@@ -106,13 +101,16 @@ public class BlacklistAdminController {
         return operator;
     }
 
-    private void rollback(List<String> changeIds, String tenantId, int count,
-                          String operator, RuntimeException cause) {
-        changeLog.discard(changeIds);
-        log.error("黑名单变更失败，已回滚审计意图：tenant={} count={} operator={}",
-                tenantId, count, operator, cause);
+    private static void requireAllApplied(int applied, int total, String action,
+                                          String tenantId, String operator) {
+        if (applied >= total) {
+            return;
+        }
+        // 命令已持久化，后台 worker 会重试；接口必须如实报告"暂未全部生效"
+        log.warn("黑名单{}部分未生效：tenant={} applied={}/{} operator={}（已排队重试）",
+                action, tenantId, applied, total, operator);
         throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                "blacklist store unavailable, change was rolled back");
+                "blacklist store unavailable; change queued for retry");
     }
 
     private BlacklistView view(BlacklistCache cache, String tenantId) {

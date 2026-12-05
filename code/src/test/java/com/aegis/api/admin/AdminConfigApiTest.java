@@ -77,13 +77,19 @@ class AdminConfigApiTest {
     void blacklistAddDelegatesAndReturnsCurrentList() {
         BlacklistCache cache = mock(BlacklistCache.class);
         when(cache.list("t1")).thenReturn(List.of("phone:13800000000"));
-        BlacklistAdminController controller = new BlacklistAdminController(provider(cache),
-                mock(com.aegis.infrastructure.admin.BlacklistChangeLogService.class), openGuard());
+        com.aegis.infrastructure.admin.BlacklistCommandService commands =
+                mock(com.aegis.infrastructure.admin.BlacklistCommandService.class);
+        when(commands.submit(org.mockito.ArgumentMatchers.eq("t1"),
+                org.mockito.ArgumentMatchers.anyList(),
+                org.mockito.ArgumentMatchers.eq(com.aegis.infrastructure.admin.BlacklistChangeLogEntity.Action.ADD),
+                org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of("c-1"));
+        when(commands.applyNow(List.of("c-1"), cache)).thenReturn(1);
+        BlacklistAdminController controller = new BlacklistAdminController(provider(cache), commands, openGuard());
 
         BlacklistView view = controller.add("t1",
                 new BlacklistMutationRequest(List.of("phone:13800000000"), "法务-张三"));
 
-        verify(cache).add("t1", List.of("phone:13800000000"));
+        verify(commands).applyNow(List.of("c-1"), cache);
         assertEquals(1, view.count());
         assertTrue(view.subjects().contains("phone:13800000000"));
     }
@@ -91,7 +97,7 @@ class AdminConfigApiTest {
     @Test
     void blacklistAdminReturns503WhenCapabilityNotConfigured() {
         BlacklistAdminController controller = new BlacklistAdminController(provider(null),
-                mock(com.aegis.infrastructure.admin.BlacklistChangeLogService.class), openGuard());
+                mock(com.aegis.infrastructure.admin.BlacklistCommandService.class), openGuard());
 
         ResponseStatusException e = assertThrows(ResponseStatusException.class,
                 () -> controller.list("t1"));
@@ -103,30 +109,29 @@ class AdminConfigApiTest {
         BlacklistCache cache = mock(BlacklistCache.class);
         when(cache.list("t1")).thenReturn(List.of());
         BlacklistAdminController controller = new BlacklistAdminController(provider(cache),
-                mock(com.aegis.infrastructure.admin.BlacklistChangeLogService.class), openGuard());
+                mock(com.aegis.infrastructure.admin.BlacklistCommandService.class), openGuard());
 
         assertFalse(controller.list("t1").loaded(), "空名单不应显示为已加载（会误导运营以为配好了）");
     }
 
     @Test
-    void blacklistRollsBackAuditWhenStoreFails() {
+    void blacklistReports503WhenCommandsAreQueuedForRetry() {
         BlacklistCache cache = mock(BlacklistCache.class);
-        org.mockito.Mockito.doThrow(new IllegalStateException("redis down"))
-                .when(cache).add(org.mockito.ArgumentMatchers.eq("t1"), org.mockito.ArgumentMatchers.anyList());
-        com.aegis.infrastructure.admin.BlacklistChangeLogService changeLog =
-                mock(com.aegis.infrastructure.admin.BlacklistChangeLogService.class);
-        when(changeLog.record(org.mockito.ArgumentMatchers.eq("t1"),
+        com.aegis.infrastructure.admin.BlacklistCommandService commands =
+                mock(com.aegis.infrastructure.admin.BlacklistCommandService.class);
+        when(commands.submit(org.mockito.ArgumentMatchers.eq("t1"),
                 org.mockito.ArgumentMatchers.anyList(),
                 org.mockito.ArgumentMatchers.eq(com.aegis.infrastructure.admin.BlacklistChangeLogEntity.Action.ADD),
                 org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of("c-1", "c-2"));
+        when(commands.applyNow(List.of("c-1", "c-2"), cache)).thenReturn(1);
         BlacklistAdminController controller = new BlacklistAdminController(
-                provider(cache), changeLog, openGuard());
+                provider(cache), commands, openGuard());
 
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
                 () -> controller.add("t1", new BlacklistMutationRequest(
-                        List.of("phone:13800000000"), "伪造-运营")));
+                        List.of("phone:13800000000", "phone:13900000000"), "伪造-运营")));
 
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, error.getStatusCode());
-        verify(changeLog).discard(List.of("c-1", "c-2"));
+        assertTrue(error.getReason() != null && error.getReason().contains("queued for retry"));
     }
 }

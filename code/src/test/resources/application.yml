@@ -52,6 +52,9 @@ aegis:
   session:
     # 测试不启空闲回收定时任务，避免后台线程干扰断言
     cleanup-enabled: false
+  blacklist:
+    # 测试不启命令重试调度，直接调用 service 验证
+    retry-enabled: false
 
 logging:
   level:
