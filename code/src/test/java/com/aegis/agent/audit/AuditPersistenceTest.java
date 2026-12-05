@@ -60,6 +60,37 @@ class AuditPersistenceTest {
     }
 
     @Test
+    void expiredLeaseMarksJobFailedInsteadOfStuckRunning() {
+        java.time.Instant started = java.time.Instant.now().minusSeconds(600);
+        AuditJob running = new AuditJob(
+                "01RUNNINGJOB00000000000001", "demo", "2.3.0", AuditJobState.RUNNING,
+                started, started, null, 10, 4, 0, 0, List.of(), null);
+        repository.save(new AuditJobEntity(running, "[]", java.time.Instant.now().minusSeconds(60)));
+
+        int expired = persister.expireLeases(java.time.Instant.now());
+
+        assertTrue(expired >= 1);
+        AuditJobEntity reloaded = repository.findById("01RUNNINGJOB00000000000001").orElseThrow();
+        assertEquals(AuditJobState.FAILED, reloaded.getState());
+        assertTrue(reloaded.getError() != null && reloaded.getError().contains("executor lost"));
+        assertTrue(reloaded.getCompletedAt() != null);
+    }
+
+    @Test
+    void completedJobIsNotReaped() {
+        AuditJob done = new AuditJob(
+                "01DONEJOB00000000000000001", "demo", "2.3.0", AuditJobState.COMPLETED,
+                java.time.Instant.now(), java.time.Instant.now(), java.time.Instant.now(),
+                1, 1, 0, 0, List.of(), null);
+        repository.save(new AuditJobEntity(done, "[]", java.time.Instant.now().minusSeconds(60)));
+
+        persister.expireLeases(java.time.Instant.now());
+
+        assertEquals(AuditJobState.COMPLETED,
+                repository.findById("01DONEJOB00000000000000001").orElseThrow().getState());
+    }
+
+    @Test
     void unknownJobIsNotFabricated() {
         assertTrue(service().find("01NOTEXISTNOTEXISTNOTEXIST").isEmpty());
     }

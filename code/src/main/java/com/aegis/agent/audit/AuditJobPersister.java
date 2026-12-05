@@ -1,5 +1,6 @@
 package com.aegis.agent.audit;
 
+import java.time.Instant;
 import java.util.Optional;
 
 /**
@@ -15,6 +16,15 @@ public interface AuditJobPersister {
     void save(AuditJob job);
 
     Optional<AuditJob> find(String jobId);
+
+    /**
+     * 回收执行器丢失的任务（租约过期）。
+     *
+     * @return 回收条数
+     */
+    default int expireLeases(Instant now) {
+        return 0;
+    }
 
     /** 单测/轻量装配：不持久化（明确标注，避免误以为生产也只在内存） */
     static AuditJobPersister noop() {

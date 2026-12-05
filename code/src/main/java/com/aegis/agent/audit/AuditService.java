@@ -197,7 +197,11 @@ public class AuditService {
                 } finally {
                     // processed = 实际跑过的会话数（成功 + 失败）。
                     // 先加 processed、再加 failures，保证观察到的快照恒满足 processed >= failed
-                    job.processed().incrementAndGet();
+                    int done = job.processed().incrementAndGet();
+                    // 每 25 通落一次进度：既持久化部分结果，也给执行租约续期（长时间批处理不被误回收）
+                    if (done % 25 == 0) {
+                        persist(job, "progress");
+                    }
                 }
             }
             job.complete();

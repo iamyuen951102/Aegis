@@ -259,7 +259,9 @@ DELETE /api/v1/cooldown/{tenantId}?phone=13800000000
 ```
 
 > 质检报告落 `audit_job`（状态/计数/结果 JSON/错误/租户），执行仍在本实例虚拟线程；
-> 多实例保证**查询一致**，不保证任务迁移。prod 首次启动由 Flyway 建表（见实施日志）。
+> 多实例保证**查询一致**，不保证任务迁移。执行器丢失（租约过期）时任务会被标记
+> `FAILED`（"executor lost; resubmit"），而不是永久 `RUNNING`；原始转写不落库，故不自动重放。
+> prod 首次启动由 Flyway 建表（见实施日志）。
 
 ### 违规/审计查询
 

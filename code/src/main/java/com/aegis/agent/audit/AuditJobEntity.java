@@ -62,16 +62,28 @@ public class AuditJobEntity {
     @Column(name = "error", length = 512)
     private String error;
 
+    /** 执行租约：RUNNING/PENDING 期间由执行实例续期；过期后可判定为执行器丢失 */
+    @Column(name = "lease_until")
+    private Instant leaseUntil;
+
     protected AuditJobEntity() {
         // JPA
     }
 
     public AuditJobEntity(AuditJob job, String resultsJson) {
+        this(job, resultsJson, null);
+    }
+
+    public AuditJobEntity(AuditJob job, String resultsJson, Instant leaseUntil) {
         this.jobId = job.jobId();
-        apply(job, resultsJson);
+        apply(job, resultsJson, leaseUntil);
     }
 
     public void apply(AuditJob job, String resultsJson) {
+        apply(job, resultsJson, this.leaseUntil);
+    }
+
+    public void apply(AuditJob job, String resultsJson, Instant leaseUntil) {
         this.tenantId = job.tenantId();
         this.ruleVersion = job.ruleVersion();
         this.state = job.state();
@@ -84,6 +96,8 @@ public class AuditJobEntity {
         this.sessionsWithFindings = job.sessionsWithFindings();
         this.resultsJson = resultsJson;
         this.error = job.error();
+        // 已结束的任务不再持有租约（否则会被回收器误判）
+        this.leaseUntil = job.finished() ? null : leaseUntil;
     }
 
     public String getJobId() {
@@ -136,5 +150,9 @@ public class AuditJobEntity {
 
     public String getError() {
         return error;
+    }
+
+    public Instant getLeaseUntil() {
+        return leaseUntil;
     }
 }

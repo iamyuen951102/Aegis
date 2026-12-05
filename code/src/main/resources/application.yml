@@ -173,6 +173,10 @@ aegis:
 
     # 事后质检（批量规则扫描，接口异步返回 jobId）
     audit:
+      # 执行租约（秒）：执行期间每 25 通续期；过期未完成视为执行器丢失（FAILED，可重新提交）
+      lease-seconds: 120
+      lease-check-interval-ms: 60000
+      lease-check-enabled: true
       # 单批最多会话数：超过由调用方拆分批次（防止一次请求打满内存）
       max-sessions: 500
       # 报告驻留内存的任务数上限；超限按完成时间淘汰（未完成的不淘汰）

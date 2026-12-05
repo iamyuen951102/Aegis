@@ -3,11 +3,13 @@ package com.aegis.agent.audit;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -29,20 +31,35 @@ public class JpaAuditJobPersister implements AuditJobPersister {
 
     private final AuditJobRepository repository;
     private final ObjectMapper objectMapper;
+    private final long leaseSeconds;
 
-    public JpaAuditJobPersister(AuditJobRepository repository, ObjectMapper objectMapper) {
+    public JpaAuditJobPersister(AuditJobRepository repository, ObjectMapper objectMapper,
+                               @Value("${aegis.agent.audit.lease-seconds:120}") long leaseSeconds) {
         this.repository = Objects.requireNonNull(repository, "repository cannot be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper cannot be null");
+        if (leaseSeconds <= 0) {
+            throw new IllegalArgumentException("audit lease-seconds must be positive");
+        }
+        this.leaseSeconds = leaseSeconds;
     }
 
     @Override
     @Transactional
     public void save(AuditJob job) {
         String resultsJson = serialize(job.results());
+        Instant leaseUntil = job.finished() ? null : Instant.now().plusSeconds(leaseSeconds);
         AuditJobEntity entity = repository.findById(job.jobId())
-                .orElseGet(() -> new AuditJobEntity(job, resultsJson));
-        entity.apply(job, resultsJson);
+                .orElseGet(() -> new AuditJobEntity(job, resultsJson, leaseUntil));
+        entity.apply(job, resultsJson, leaseUntil);
         repository.save(entity);
+    }
+
+    @Override
+    @Transactional
+    public int expireLeases(Instant now) {
+        return repository.expireLeases(AuditJobState.PENDING, AuditJobState.RUNNING,
+                AuditJobState.FAILED,
+                "executor lost (lease expired); resubmit the job", now);
     }
 
     @Override

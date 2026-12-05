@@ -55,6 +55,10 @@ aegis:
   blacklist:
     # 测试不启命令重试调度，直接调用 service 验证
     retry-enabled: false
+  agent:
+    audit:
+      # 测试不启租约回收调度，直接调用 persister 验证
+      lease-check-enabled: false
 
 logging:
   level:
