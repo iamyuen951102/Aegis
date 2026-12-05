@@ -94,9 +94,11 @@ public class BlacklistCommandService {
      * @return 成功应用条数
      */
     public int applyPending(BlacklistCache cache) {
+        // +1s 容忍数据库时间精度（timestamp(6) 对纳秒四舍五入）与微小时钟偏差：
+        // 新命令的 next_attempt_at = created_at，若立即查询可能因舍入差几百纳秒而漏掉
         List<BlacklistCommandEntity> due = commandRepository
                 .findTop100ByStatusAndNextAttemptAtLessThanEqualOrderByCreatedAtAsc(
-                        BlacklistCommandEntity.Status.PENDING, Instant.now());
+                        BlacklistCommandEntity.Status.PENDING, Instant.now().plusSeconds(1));
         int applied = 0;
         int limit = Math.min(due.size(), batchSize);
         for (int i = 0; i < limit; i++) {

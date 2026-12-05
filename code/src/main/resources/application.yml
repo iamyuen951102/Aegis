@@ -186,7 +186,7 @@ aegis:
   llm:
     provider: openai  # openai / anthropic / local
     # 不要把真实密钥或可用的占位密钥写进配置文件。未设置环境变量时为空。
-    # TODO(Day5): 接入 LLM 时在 LlmProperties 中做 fail-fast 校验（为空则拒绝启动）。
+    # TODO(llm): 接入 LLM 时在 LlmProperties 中做 fail-fast 校验（为空则拒绝启动）。
     api-key: ${OPENAI_API_KEY:}
     model: gpt-4o-mini
     temperature: 0.7
