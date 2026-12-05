@@ -4,9 +4,14 @@ import com.aegis.agent.guard.GuardAlert;
 import com.aegis.infrastructure.ledger.SnippetMasker;
 import com.github.f4b6a3.ulid.UlidCreator;
 import java.time.Instant;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -57,6 +62,38 @@ public class ViolationService {
             ids.add(violationId);
         }
         return ids;
+    }
+
+    /** 单条查询（鉴权在 API 层按记录所属租户执行） */
+    @Transactional(readOnly = true)
+    public Optional<ViolationEntity> find(String violationId) {
+        if (violationId == null || violationId.isBlank()) {
+            return Optional.empty();
+        }
+        return repository.findById(violationId);
+    }
+
+    /**
+     * 按租户检索（caseId / 时间范围为可选过滤），按时间倒序分页。
+     *
+     * 调用方必须先通过 TenantAccessGuard 校验租户范围；这里不再重复鉴权，
+     * 避免两处口径不一致。
+     */
+    @Transactional(readOnly = true)
+    public Page<ViolationEntity> search(String tenantId, String caseId, Instant from, Instant to,
+                                        Pageable pageable) {
+        Specification<ViolationEntity> spec = (root, query, cb) ->
+                cb.equal(root.get("tenantId"), tenantId);
+        if (caseId != null && !caseId.isBlank()) {
+            spec = spec.and((root, query, cb) -> cb.equal(root.get("caseId"), caseId.trim()));
+        }
+        if (from != null) {
+            spec = spec.and((root, query, cb) -> cb.greaterThanOrEqualTo(root.get("occurredAt"), from));
+        }
+        if (to != null) {
+            spec = spec.and((root, query, cb) -> cb.lessThanOrEqualTo(root.get("occurredAt"), to));
+        }
+        return repository.findAll(spec, pageable);
     }
 
     /** 会话告警（按时间升序），供审计与测试使用 */

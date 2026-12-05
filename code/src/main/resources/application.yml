@@ -9,10 +9,18 @@ spring:
     username: sa
     password:
 
+  # 显式迁移：{vendor} = h2（本地）/ mysql（prod），避免手工 DDL 与实体漂移
+  flyway:
+    enabled: true
+    locations: classpath:db/migration/{vendor}
+    # 已有本地库（非空 schema）基线到 V1，后续新增 V2+ 正常执行；空库直接跑 V1
+    baseline-on-migrate: true
+    validate-on-migrate: true
+
   # JPA配置
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
     show-sql: true
     properties:
       hibernate:

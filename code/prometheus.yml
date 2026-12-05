@@ -5,11 +5,12 @@
 #     -v "$PWD/prometheus.yml:/etc/prometheus/prometheus.yml:ro" prom/prometheus
 # 然后访问 http://localhost:9090 查询 aegis_* 指标。
 #
-# 注意：生产 profile（aegis.security.mode=api-key）下 /actuator/** 要求 ADMIN 角色，
-# 抓取端需携带管理密钥，例如：
+# 注意：生产 profile（aegis.security.mode=api-key）下 /actuator/** 要求 ADMIN 角色。
+# 抓取端用 Bearer 携带管理密钥（密钥文件权限 0400，不要写进仓库）：
 #   authorization:
-#     credentials: <AEGIS_ADMIN_API_KEY>
-# （本文件保持无鉴权写法，仅用于本地演示。）
+#     type: Bearer
+#     credentials_file: /etc/prometheus/aegis_admin_key
+# 本地演示保持无鉴权，不需要该段。
 global:
   scrape_interval: 15s
   evaluation_interval: 15s

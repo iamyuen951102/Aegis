@@ -7,6 +7,10 @@ spring:
     username: sa
     password:
 
+  flyway:
+    # 单测用 create-drop，不需要迁移；迁移本身由 FlywayMigrationTest 单独验证
+    enabled: false
+
   jpa:
     hibernate:
       ddl-auto: create-drop

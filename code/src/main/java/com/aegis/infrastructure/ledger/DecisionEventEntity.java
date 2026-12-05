@@ -61,11 +61,11 @@ public class DecisionEventEntity {
 
     /** 脱敏后的输入快照（agentId 等标识已掩码） */
     @Lob
-    @Column(name = "input_snapshot", nullable = false)
+    @Column(name = "input_snapshot", length = 1000000, nullable = false)
     private String inputSnapshot;
 
     @Lob
-    @Column(name = "hits_json", nullable = false)
+    @Column(name = "hits_json", length = 1000000, nullable = false)
     private String hitsJson;
 
     @Column(name = "cost_ms")

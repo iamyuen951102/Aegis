@@ -63,7 +63,7 @@ public class ViolationEntity {
 
     /** 已脱敏的命中片段（见 SnippetMasker） */
     @Lob
-    @Column(name = "snippet")
+    @Column(name = "snippet", length = 1000000)
     private String snippet;
 
     @Column(name = "occurred_at", nullable = false)

@@ -3,6 +3,7 @@ package com.aegis.api;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import jakarta.validation.ConstraintViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -32,6 +33,12 @@ public class ApiExceptionHandler {
         e.getBindingResult().getFieldErrors()
                 .forEach(error -> fieldErrors.putIfAbsent(error.getField(), error.getDefaultMessage()));
         return body(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "request validation failed", fieldErrors);
+    }
+
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ResponseEntity<Map<String, Object>> handleConstraintViolation(ConstraintViolationException e) {
+        // 查询参数（@RequestParam + @Size/@Max）校验失败：400，而不是落到兜底 500
+        return body(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "request validation failed", null);
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

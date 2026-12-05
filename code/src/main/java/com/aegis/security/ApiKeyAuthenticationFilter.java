@@ -28,6 +28,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
 
     public static final String HEADER = "X-Aegis-Api-Key";
+    private static final String AUTHORIZATION = "Authorization";
+    private static final String BEARER_PREFIX = "Bearer ";
 
     private static final Logger log = LoggerFactory.getLogger(ApiKeyAuthenticationFilter.class);
 
@@ -40,7 +42,7 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
-        String presented = request.getHeader(HEADER);
+        String presented = resolvePresentedKey(request);
         if (presented != null && !presented.isBlank()
                 && SecurityContextHolder.getContext().getAuthentication() == null) {
             AegisSecurityProperties.ApiKey matched = match(presented);
@@ -51,6 +53,19 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
             }
         }
         filterChain.doFilter(request, response);
+    }
+
+    /** 支持 X-Aegis-Api-Key；同时兼容 Authorization: Bearer（Prometheus 抓取端只能配 Bearer） */
+    private static String resolvePresentedKey(HttpServletRequest request) {
+        String direct = request.getHeader(HEADER);
+        if (direct != null && !direct.isBlank()) {
+            return direct.trim();
+        }
+        String authorization = request.getHeader(AUTHORIZATION);
+        if (authorization != null && authorization.regionMatches(true, 0, BEARER_PREFIX, 0, BEARER_PREFIX.length())) {
+            return authorization.substring(BEARER_PREFIX.length()).trim();
+        }
+        return null;
     }
 
     private AegisSecurityProperties.ApiKey match(String presented) {

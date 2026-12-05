@@ -33,7 +33,7 @@ public class DecisionOutboxEntity {
     private String decisionId;
 
     @Lob
-    @Column(name = "payload", nullable = false)
+    @Column(name = "payload", length = 1000000, nullable = false)
     private String payload;
 
     @Enumerated(EnumType.STRING)

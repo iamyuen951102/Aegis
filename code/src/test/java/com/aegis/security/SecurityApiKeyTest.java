@@ -44,6 +44,9 @@ class SecurityApiKeyTest {
     @Autowired
     private PrecheckLimitsRepository limitsRepository;
 
+    @Autowired
+    private com.aegis.infrastructure.violation.ViolationRepository violationRepository;
+
     private static String precheckBody(String tenantId) {
         return """
                 {"tenantId":"%s","caseId":"case-1","localHour":12,"todayCallCount":0}
@@ -146,5 +149,41 @@ class SecurityApiKeyTest {
                 .findById(PrecheckLimitsEntity.SINGLETON_ID).orElseThrow();
         org.junit.jupiter.api.Assertions.assertEquals("admin", entity.getUpdatedBy(),
                 "审计操作者必须取认证主体，不能信任 X-Operator");
+    }
+
+    @Test
+    void violationQueriesAreTenantScoped() throws Exception {
+        violationRepository.save(new com.aegis.infrastructure.violation.ViolationEntity(
+                "01VIOLATIONTENANTB00000001", "01SESSION0000000000000003", "tenant-b", "C-B",
+                "RT-001", "HIGH", "message", null, "ALERT", "AGENT", 1L, null,
+                java.time.Instant.now()));
+
+        mockMvc.perform(get("/api/v1/violations").param("tenantId", "tenant-b")
+                        .header(ApiKeyAuthenticationFilter.HEADER, AGENT_KEY))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/v1/violations").param("tenantId", "tenant-a")
+                        .header(ApiKeyAuthenticationFilter.HEADER, AGENT_KEY))
+                .andExpect(status().isOk());
+
+        // 单条查询按记录所属租户校验：tenant-a 的凭证不能读 tenant-b 的记录
+        mockMvc.perform(get("/api/v1/violations/01VIOLATIONTENANTB00000001")
+                        .header(ApiKeyAuthenticationFilter.HEADER, AGENT_KEY))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void bearerTokenIsAcceptedForPrometheusStyleClients() throws Exception {
+        mockMvc.perform(post("/api/v1/precheck")
+                        .header("Authorization", "Bearer " + AGENT_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(precheckBody("tenant-a")))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/precheck")
+                        .header("Authorization", "Bearer wrong")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(precheckBody("tenant-a")))
+                .andExpect(status().isUnauthorized());
     }
 }

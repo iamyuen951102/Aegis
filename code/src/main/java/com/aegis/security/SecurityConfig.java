@@ -78,7 +78,7 @@ public class SecurityConfig {
     private static AuthenticationEntryPoint unauthorized(ObjectMapper objectMapper) {
         return (request, response, authException) ->
                 write(objectMapper, response, HttpStatus.UNAUTHORIZED, "UNAUTHORIZED",
-                        "missing or invalid " + ApiKeyAuthenticationFilter.HEADER + " header");
+                        "missing or invalid API credential (X-Aegis-Api-Key or Authorization: Bearer)");
     }
 
     private static AccessDeniedHandler forbidden(ObjectMapper objectMapper) {

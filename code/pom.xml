@@ -65,6 +65,16 @@
             <artifactId>spring-boot-starter-security</artifactId>
         </dependency>
 
+        <!-- 显式迁移：prod 用 validate，禁止 ddl-auto=update（P0-3） -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-mysql</artifactId>
+        </dependency>
+
         <!-- ========== Database ========== -->
         <dependency>
             <groupId>com.h2database</groupId>

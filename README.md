@@ -128,6 +128,9 @@ docker run -d --name prometheus -p 9090:9090 \
   -v "$PWD/code/prometheus.yml:/etc/prometheus/prometheus.yml:ro" prom/prometheus
 ```
 
+> 生产开启认证后，抓取端用 `Authorization: Bearer` 携带管理密钥
+> （`prometheus.yml` 中的 `credentials_file` 示例），否则 `/actuator/prometheus` 会 401。
+
 关键指标：
 
 | 指标 | 含义 |
@@ -251,7 +254,18 @@ DELETE /api/v1/cooldown/{tenantId}?phone=13800000000
 ```
 
 > 质检报告落 `audit_job`（状态/计数/结果 JSON/错误/租户），执行仍在本实例虚拟线程；
-> 多实例保证**查询一致**，不保证任务迁移。prod `ddl-auto=validate` 需先建表（见实施日志）。
+> 多实例保证**查询一致**，不保证任务迁移。prod 首次启动由 Flyway 建表（见实施日志）。
+
+### 违规/审计查询
+
+```bash
+GET /api/v1/violations/{violationId}   # 单条（按记录所属租户校验；跨租户 403）
+GET /api/v1/violations?tenantId=demo&caseId=C1&from=2026-12-01T00:00:00Z&page=0&size=20
+# -> { "items": [...脱敏字段...], "total": 12, "page": 0, "size": 20 }
+```
+
+> 时间倒序分页，`size<=100`；`snippet` 落库前已脱敏（8+…+8），响应不含通话原文。
+> 所有查询要求认证并按凭证租户范围校验，访问行为记录到应用日志（审计闭环，M-08）。
 
 ---
 
@@ -386,7 +400,7 @@ java -jar aegis-platform.jar --spring.profiles.active=prod
 | 能力 | 本地/演示默认 | prod profile |
 | --- | --- | --- |
 | 数据库 | H2 文件库 | 外部 MySQL（`AEGIS_DB_*`） |
-| Schema | `ddl-auto=update` | `validate`（迁移用 Flyway/Liquibase） |
+| Schema | Flyway 迁移 + `validate`（本地旧库自动 baseline） | Flyway `db/migration/mysql` + `validate` |
 | SQL/日志 | `show-sql=true`、`com.aegis=DEBUG` | 关闭 SQL、INFO |
 | 认证 | `aegis.security.mode=off` | `api-key`（`X-Aegis-Api-Key`） |
 | 管理端/Actuator | 无鉴权（仅本地） | 要求 `ADMIN` 角色，独立管理端口 |

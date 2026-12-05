@@ -56,7 +56,7 @@ public class AuditJobEntity {
 
     /** 结果 JSON（AuditSessionResult 数组）；不存通话原文，只存规则结论 */
     @Lob
-    @Column(name = "results_json")
+    @Column(name = "results_json", length = 1000000)
     private String resultsJson;
 
     @Column(name = "error", length = 512)
