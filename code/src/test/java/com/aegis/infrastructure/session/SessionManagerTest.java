@@ -2,6 +2,7 @@ package com.aegis.infrastructure.session;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -31,6 +32,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -371,5 +375,39 @@ class SessionManagerTest {
         capacity.evictIdleSessions();
 
         assertEquals(1, capacity.activeSessionCount(), "有活动就不应被回收");
+    }
+
+    @Test
+    void concurrentEvictionAndTranscriptNeverOperateOnDetachedSession() throws Exception {
+        SessionManager capacity = limited(100, 100, 1);
+        String sessionId = capacity.create("tenant-a", "case-1", "agent-1", null).sessionId();
+        Thread.sleep(1_100L);
+
+        AtomicReference<Throwable> unexpected = new AtomicReference<>();
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Future<?> evicting = pool.submit(() -> {
+                for (int i = 0; i < 50; i++) {
+                    capacity.evictIdleSessions();
+                }
+            });
+            Future<?> using = pool.submit(() -> {
+                for (int i = 0; i < 50; i++) {
+                    try {
+                        capacity.transcript(sessionId, Speaker.AGENT, "您好，我是XX公司的。");
+                    } catch (ResponseStatusException e) {
+                        if (e.getStatusCode() != HttpStatus.NOT_FOUND) {
+                            unexpected.set(e);
+                        }
+                    } catch (Throwable t) {
+                        unexpected.set(t);
+                    }
+                }
+            });
+            evicting.get();
+            using.get();
+        }
+
+        assertNull(unexpected.get(), "回收与转写并发时只允许 404，不得操作已回收会话");
+        assertEquals(0, capacity.activeSessionCount());
     }
 }

@@ -165,8 +165,7 @@ Content-Type: application/json
   "caseId": "C202507001",
   "agentId": "A001",
   "localHour": 22,
-  "todayCallCount": 0,
-  "inBlacklist": false
+  "todayCallCount": 0
 }
 
 # 响应（节选）
@@ -232,6 +231,27 @@ POST /api/v1/sessions/{sessionId}/end   { "reason": "COMPLETED" }
 > 当前**没有**公开的违规/审计查询接口：`violationId` 只能由内部运维查库核对，
 > 文档不再把它描述成已提供的 API（审查项 M-08）。
 > 话术建议（Advisor Agent）为 P2 可选能力，当前未实现，因此**没有** `/api/v1/advisor/*` 接口。
+
+### 事后质检与受控回放
+
+```bash
+# 业务质检：异步 202 + jobId；ruleVersion 只能省略或复述服务端当前版本
+POST /api/v1/audit
+{ "tenantId": "demo", "ruleVersion": "2.3.0",
+  "sessions": [ { "sessionId": "S01J...", "durationSeconds": 60, "status": "COMPLETED" } ] }
+
+GET /api/v1/audit/{jobId}          # 本实例优先读内存，否则读 audit_job（重启/多实例可查）
+
+# 受控回放（ADMIN）：指定任意**已注册**版本，用于对比/复现
+POST /api/v1/admin/audit/replay
+{ "tenantId": "demo", "ruleVersion": "2.3.0", "sessions": [ ... ] }
+
+# 释放同号码冷却占位（呼叫未真正发起时）
+DELETE /api/v1/cooldown/{tenantId}?phone=13800000000
+```
+
+> 质检报告落 `audit_job`（状态/计数/结果 JSON/错误/租户），执行仍在本实例虚拟线程；
+> 多实例保证**查询一致**，不保证任务迁移。prod `ddl-auto=validate` 需先建表（见实施日志）。
 
 ---
 
@@ -377,10 +397,10 @@ java -jar aegis-platform.jar --spring.profiles.active=prod
 （超限 503/429，空闲由定时任务回收）。Outbox 采用"原子领取 + 租约"，
 实例崩溃后由下一轮回收重投；下游仍需按 `decisionId` 幂等。
 
-> **仍未完成（不粉饰）**：完整 IAM（OIDC/细粒度角色）、质检报告持久化、
-> 黑名单 Redis 与审计库的事务补偿、同号码冷却的 reservation/commit 拆分、
-> 公开的违规审计查询接口；多实例/故障注入/并发压测/渗透测试均**未执行**。
-> 详见 `doc/项目整体审查与改进建议.md` 的"整改状态"。
+> **仍未完成（不粉饰）**：完整 IAM（OIDC/细粒度角色）、公开的违规审计查询接口；
+> 黑名单"审计已写、Redis 调用前崩溃"的残留窗口（需命令表 + 可重试消费者）；
+> 质检执行不跨实例迁移；多实例真实并发/故障注入/压测/渗透测试均**未执行**。
+> 详见 `doc/项目整体审查与改进建议.md` 的"整改状态"与"返工完成记录"。
 
 ---
 

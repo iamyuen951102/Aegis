@@ -30,4 +30,9 @@ class RedisCooldownStore implements CooldownStore {
         }
         return marked;
     }
+
+    @Override
+    public void release(String key) {
+        redis.delete(key);
+    }
 }

@@ -31,21 +31,21 @@ class CallCooldownTest {
         FakeStore store = new FakeStore();
         CallCooldown cooldown = new CallCooldown(store);
 
-        assertTrue(cooldown.allow("t1", "13800000000", INTERVAL));
-        assertFalse(cooldown.allow("t1", "13800000000", INTERVAL), "间隔内重复呼叫必须拒绝");
-        assertTrue(cooldown.allow("t1", "13900000000", INTERVAL), "不同号码互不影响");
-        assertTrue(cooldown.allow("t2", "13800000000", INTERVAL), "不同租户互不影响");
+        assertTrue(cooldown.reserve("t1", "13800000000", INTERVAL));
+        assertFalse(cooldown.reserve("t1", "13800000000", INTERVAL), "间隔内重复呼叫必须拒绝");
+        assertTrue(cooldown.reserve("t1", "13900000000", INTERVAL), "不同号码互不影响");
+        assertTrue(cooldown.reserve("t2", "13800000000", INTERVAL), "不同租户互不影响");
     }
 
     @Test
     void expiredMarkerAllowsCallAgain() {
         FakeStore store = new FakeStore();
         CallCooldown cooldown = new CallCooldown(store);
-        assertTrue(cooldown.allow("t1", "13800000000", INTERVAL));
+        assertTrue(cooldown.reserve("t1", "13800000000", INTERVAL));
 
         store.expireAll(); // 模拟 TTL 到期
 
-        assertTrue(cooldown.allow("t1", "13800000000", INTERVAL));
+        assertTrue(cooldown.reserve("t1", "13800000000", INTERVAL));
     }
 
     @Test
@@ -54,8 +54,43 @@ class CallCooldownTest {
         store.fail = true;
         CallCooldown cooldown = new CallCooldown(store);
 
-        assertFalse(cooldown.allow("t1", "13800000000", INTERVAL),
+        assertFalse(cooldown.reserve("t1", "13800000000", INTERVAL),
                 "存储不可用时不能放行：连续骚扰客户是红线");
+    }
+
+    @Test
+    void releaseAllowsRetryWhenCallDidNotStart() {
+        FakeStore store = new FakeStore();
+        CallCooldown cooldown = new CallCooldown(store);
+        assertTrue(cooldown.reserve("t1", "13800000000", INTERVAL));
+
+        assertTrue(cooldown.release("t1", "13800000000"));
+
+        assertTrue(cooldown.reserve("t1", "13800000000", INTERVAL),
+                "呼叫未发起并释放后应允许重试");
+    }
+
+    @Test
+    void releaseFailureKeepsReservationConservatively() {
+        FakeStore store = new FakeStore();
+        CallCooldown cooldown = new CallCooldown(store);
+        assertTrue(cooldown.reserve("t1", "13800000000", INTERVAL));
+        store.fail = true;
+
+        assertFalse(cooldown.release("t1", "13800000000"));
+        store.fail = false;
+        assertFalse(cooldown.reserve("t1", "13800000000", INTERVAL),
+                "释放失败时保留占位，避免放大重拨");
+    }
+
+    @Test
+    void redisStoreReleaseDeletesKey() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        RedisCooldownStore store = new RedisCooldownStore(redis);
+
+        store.release("cooldown:t1:p");
+
+        verify(redis).delete("cooldown:t1:p");
     }
 
     @Test
@@ -63,7 +98,7 @@ class CallCooldownTest {
         FakeStore store = new FakeStore();
         CallCooldown cooldown = new CallCooldown(store);
 
-        cooldown.allow("t:1", "p", INTERVAL);
+        cooldown.reserve("t:1", "p", INTERVAL);
 
         assertTrue(store.keys.containsKey("cooldown:t%3A1:p"), store.keys.toString());
     }
@@ -72,10 +107,10 @@ class CallCooldownTest {
     void rejectsInvalidArguments() {
         CallCooldown cooldown = new CallCooldown(new FakeStore());
 
-        assertThrows(IllegalArgumentException.class, () -> cooldown.allow(" ", "p", INTERVAL));
-        assertThrows(IllegalArgumentException.class, () -> cooldown.allow("t1", " ", INTERVAL));
-        assertThrows(IllegalArgumentException.class, () -> cooldown.allow("t1", "p", Duration.ZERO));
-        assertThrows(IllegalArgumentException.class, () -> cooldown.allow("t1", "p", Duration.ofMinutes(-1)));
+        assertThrows(IllegalArgumentException.class, () -> cooldown.reserve(" ", "p", INTERVAL));
+        assertThrows(IllegalArgumentException.class, () -> cooldown.reserve("t1", " ", INTERVAL));
+        assertThrows(IllegalArgumentException.class, () -> cooldown.reserve("t1", "p", Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> cooldown.reserve("t1", "p", Duration.ofMinutes(-1)));
     }
 
     @Test
@@ -121,6 +156,14 @@ class CallCooldownTest {
                 keys.put(key, ttl);
                 return true;
             }
+        }
+
+        @Override
+        public void release(String key) {
+            if (fail) {
+                throw new IllegalStateException("redis down");
+            }
+            keys.remove(key);
         }
 
         private void expireAll() {

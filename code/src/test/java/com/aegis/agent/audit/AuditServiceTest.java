@@ -136,7 +136,8 @@ class AuditServiceTest {
         IllegalStateException error = assertThrows(IllegalStateException.class,
                 () -> service.submit(new AuditRequest("tenant-a", List.of(compliant("s1")), "9.9.9")));
 
-        assertTrue(error.getMessage().contains("9.9.9"));
+        assertTrue(error.getMessage().contains("不允许指定规则版本"),
+                "业务质检不能自选版本；错误信息不回声版本清单（避免探测）");
         assertEquals(0, service.retainedJobCount(), "版本非法时不应创建任务");
     }
 

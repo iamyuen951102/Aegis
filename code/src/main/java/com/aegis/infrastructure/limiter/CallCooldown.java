@@ -29,9 +29,15 @@ public class CallCooldown {
     }
 
     /**
+     * 预约占位（reservation）：检查并占位同一步完成，原子拒绝并发重复呼叫。
+     *
+     * 语义说明（M-05 返工）：precheck 阶段占位是**预约**，不代表呼叫已经成功发起。
+     * 若后续呼叫未发起/被下游拒绝，调用方应调用 {@link #release} 释放；
+     * 否则键会在 {@code minInterval} 到期后自然释放。宁可保守占位，也不放行高频重拨。
+     *
      * @return true = 允许本次外呼（并占位）；false = 仍在冷却中或存储不可用
      */
-    public boolean allow(String tenantId, String subject, Duration minInterval) {
+    public boolean reserve(String tenantId, String subject, Duration minInterval) {
         Objects.requireNonNull(tenantId, "tenantId cannot be null");
         Objects.requireNonNull(subject, "subject cannot be null");
         if (tenantId.isBlank() || subject.isBlank()) {
@@ -43,6 +49,37 @@ public class CallCooldown {
         String key = "cooldown:" + escape(tenantId) + ":" + escape(subject);
         try {
             return store.markIfAbsent(key, minInterval);
+        } catch (RuntimeException e) {
+            logErrorThrottled(key, e);
+            return false;
+        }
+    }
+
+    /**
+     * 兼容旧调用（等价于 {@link #reserve}）。
+     *
+     * @deprecated 语义上这是"预约"而非"已经允许呼叫"，新代码请用 {@link #reserve}
+     */
+    @Deprecated
+    public boolean allow(String tenantId, String subject, Duration minInterval) {
+        return reserve(tenantId, subject, minInterval);
+    }
+
+    /**
+     * 释放预约（呼叫未发起/失败时补偿）。
+     *
+     * @return true = 已释放；false = 存储不可用（保守保留占位，不放大重拨风险）
+     */
+    public boolean release(String tenantId, String subject) {
+        Objects.requireNonNull(tenantId, "tenantId cannot be null");
+        Objects.requireNonNull(subject, "subject cannot be null");
+        if (tenantId.isBlank() || subject.isBlank()) {
+            throw new IllegalArgumentException("tenantId/subject cannot be blank");
+        }
+        String key = "cooldown:" + escape(tenantId) + ":" + escape(subject);
+        try {
+            store.release(key);
+            return true;
         } catch (RuntimeException e) {
             logErrorThrottled(key, e);
             return false;

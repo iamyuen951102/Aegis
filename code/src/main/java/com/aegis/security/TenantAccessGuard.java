@@ -25,6 +25,23 @@ public class TenantAccessGuard {
     }
 
     /**
+     * 审计用操作者身份：优先取服务端认证主体名称，**不信任请求体/普通请求头**。
+     *
+     * mode=off（本地/演示）没有认证主体，才回落到调用方自称值并明确标注为不可信。
+     *
+     * @param claimedByClient 调用方自称的 operator（仅作为 fallback/备注）
+     */
+    public String currentOperator(String claimedByClient) {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication != null && authentication.getPrincipal() instanceof ApiKeyPrincipal principal) {
+            return principal.name();
+        }
+        return claimedByClient == null || claimedByClient.isBlank()
+                ? "anonymous(unverified)"
+                : claimedByClient.trim() + "(unverified)";
+    }
+
+    /**
      * @throws ResponseStatusException 403：凭证不允许访问该租户（或上下文没有认证信息）
      */
     public void verifyTenant(String tenantId) {

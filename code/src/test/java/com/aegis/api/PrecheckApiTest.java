@@ -1,5 +1,6 @@
 package com.aegis.api;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -155,5 +156,12 @@ class PrecheckApiTest {
                         .content(body))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.decision").value("PASS"));
+    }
+
+    @Test
+    void cooldownReleaseWithoutRedisReturns503() throws Exception {
+        // 未部署 Redis：不假装释放成功（M-05 返工的补偿入口也要守这个契约）
+        mockMvc.perform(delete("/api/v1/cooldown/demo").param("phone", "13800000000"))
+                .andExpect(status().isServiceUnavailable());
     }
 }

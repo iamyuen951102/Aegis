@@ -145,8 +145,8 @@ class EndToEndFlowIntegrationTest {
 
         assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, response.getStatusCode(),
                 "未知版本必须在提交期就 422，而不是先 202 再让每一通会话失败");
-        assertTrue(response.getBody() != null && response.getBody().contains("9.9.9"),
-                "错误信息应回显请求的版本号，便于定位");
+        assertTrue(response.getBody() != null && response.getBody().contains("RULE_STATE_INVALID"),
+                "错误码应可定位为规则状态问题（版本号不回显，避免探测已注册版本）");
     }
 
     @Test

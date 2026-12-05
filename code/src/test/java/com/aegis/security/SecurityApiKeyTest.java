@@ -10,6 +10,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import com.aegis.infrastructure.admin.PrecheckLimitsEntity;
+import com.aegis.infrastructure.admin.PrecheckLimitsRepository;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -38,6 +40,9 @@ class SecurityApiKeyTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private PrecheckLimitsRepository limitsRepository;
 
     private static String precheckBody(String tenantId) {
         return """
@@ -100,5 +105,46 @@ class SecurityApiKeyTest {
         mockMvc.perform(get("/api/v1/health"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"));
+    }
+
+    @Test
+    void auditReplayIsAdminOnly() throws Exception {
+        String body = """
+                {"tenantId":"tenant-a","ruleVersion":"2.3.0","sessions":[
+                  {"sessionId":"S-REPLAY","durationSeconds":60,"status":"COMPLETED"}
+                ]}
+                """;
+
+        mockMvc.perform(post("/api/v1/admin/audit/replay")
+                        .header(ApiKeyAuthenticationFilter.HEADER, AGENT_KEY)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/admin/audit/replay")
+                        .header(ApiKeyAuthenticationFilter.HEADER, ADMIN_KEY)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isAccepted());
+    }
+
+    @Test
+    void limitsUpdateRecordsAuthenticatedOperatorNotClientClaim() throws Exception {
+        String body = """
+                {"caseDaily":3,"caseWindowHours":3,"caseWindowLimit":2,
+                 "phoneDaily":2,"phoneWindowHours":3,"phoneWindowLimit":1,"phoneMinIntervalMinutes":120,
+                 "agentDaily":60,"agentWindowHours":1,"agentWindowLimit":12,
+                 "zone":"Asia/Shanghai","failClosedOnError":true}
+                """;
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .put("/api/v1/admin/limits")
+                        .header(ApiKeyAuthenticationFilter.HEADER, ADMIN_KEY)
+                        .header("X-Operator", "伪造-运营")
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk());
+
+        PrecheckLimitsEntity entity = limitsRepository
+                .findById(PrecheckLimitsEntity.SINGLETON_ID).orElseThrow();
+        org.junit.jupiter.api.Assertions.assertEquals("admin", entity.getUpdatedBy(),
+                "审计操作者必须取认证主体，不能信任 X-Operator");
     }
 }

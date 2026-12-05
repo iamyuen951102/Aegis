@@ -210,7 +210,7 @@ class PrecheckServiceTest {
         com.aegis.infrastructure.limiter.CallCooldown cooldown =
                 mock(com.aegis.infrastructure.limiter.CallCooldown.class);
         // 冷却中：不允许本次外呼
-        when(cooldown.allow(any(), any(), any())).thenReturn(false);
+        when(cooldown.reserve(any(), any(), any())).thenReturn(false);
 
         PrecheckService service = new PrecheckService(gateAgent, ledger, false,
                 com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(null), noLimiter(),
@@ -219,7 +219,7 @@ class PrecheckServiceTest {
         service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, null,
                 "张三", "13800000000"));
         verify(gateAgent).precheck(any(PrecheckCommand.class), any(), org.mockito.ArgumentMatchers.eq(true));
-        verify(cooldown).allow(org.mockito.ArgumentMatchers.eq("demo"),
+        verify(cooldown).reserve(org.mockito.ArgumentMatchers.eq("demo"),
                 org.mockito.ArgumentMatchers.eq("13800000000"), any());
     }
 

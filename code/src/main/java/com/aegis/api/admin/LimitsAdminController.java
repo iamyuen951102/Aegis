@@ -4,6 +4,7 @@ import com.aegis.agent.gate.PrecheckLimits;
 import com.aegis.agent.gate.PrecheckLimitsHolder;
 import com.aegis.infrastructure.admin.PrecheckLimitsService;
 import com.aegis.api.dto.PrecheckLimitsView;
+import com.aegis.security.TenantAccessGuard;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -31,10 +32,13 @@ public class LimitsAdminController {
 
     private final PrecheckLimitsHolder holder;
     private final PrecheckLimitsService service;
+    private final TenantAccessGuard tenantAccessGuard;
 
-    public LimitsAdminController(PrecheckLimitsHolder holder, PrecheckLimitsService service) {
+    public LimitsAdminController(PrecheckLimitsHolder holder, PrecheckLimitsService service,
+                                 TenantAccessGuard tenantAccessGuard) {
         this.holder = holder;
         this.service = service;
+        this.tenantAccessGuard = tenantAccessGuard;
     }
 
     @GetMapping
@@ -54,8 +58,10 @@ public class LimitsAdminController {
                 request.phoneMinIntervalMinutes(),
                 request.agentDaily(), request.agentWindowHours(), request.agentWindowLimit(),
                 ZoneId.of(request.zone()), Boolean.TRUE.equals(request.failClosedOnError()));
-        PrecheckLimits applied = service.update(next, operator);
-        log.info("频次阈值已更新：{}", applied);
+        // 审计身份取服务端认证主体；X-Operator 只在 mode=off 下作为不可信 fallback（H-01 返工）
+        String actor = tenantAccessGuard.currentOperator(operator);
+        PrecheckLimits applied = service.update(next, actor);
+        log.info("频次阈值已更新：{} operator={} clientClaimed={}", applied, actor, operator);
         return view(applied);
     }
 

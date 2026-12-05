@@ -133,11 +133,11 @@ class AuditApiTest {
                 ]}
                 """;
 
-        // 未知版本属于提交期配置错误：422 而不是 202 + 逐通会话失败
+        // 未知/不可选版本在提交期拒绝：422 而不是 202 + 逐通会话失败
+        // 说明：选版策略先于目录校验拒绝，错误消息不回显版本号（避免探测已注册版本）
         mockMvc.perform(post("/api/v1/audit")
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.code").value("RULE_STATE_INVALID"))
-                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("9.9.9")));
+                .andExpect(jsonPath("$.code").value("RULE_STATE_INVALID"));
     }
 }

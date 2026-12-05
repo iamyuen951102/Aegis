@@ -159,6 +159,7 @@ public class SessionManager {
         ManagedSession state = require(sessionId);
         CallSession ended;
         synchronized (state) {
+            requireTrackedLocked(sessionId, state);
             ended = aborted ? state.current().abort() : state.current().complete();
             state.update(ended);
             state.closeAll();
@@ -176,6 +177,7 @@ public class SessionManager {
     public TranscriptOutcome transcript(String sessionId, Speaker speaker, String text) {
         ManagedSession state = require(sessionId);
         synchronized (state) {
+            requireTrackedLocked(sessionId, state);
             state.touch();
             CallSession session = state.current();
             if (session.status() != SessionStatus.ACTIVE) {
@@ -220,6 +222,7 @@ public class SessionManager {
         Objects.requireNonNull(stream, "stream cannot be null");
         ManagedSession state = require(sessionId);
         synchronized (state) {
+            requireTrackedLocked(sessionId, state);
             if (state.current().status() != SessionStatus.ACTIVE) {
                 throw notFound(sessionId);
             }
@@ -272,7 +275,13 @@ public class SessionManager {
         evict(expired);
     }
 
-    /** 调用方必须持有 {@link #capacityLock} */
+    /**
+     * 调用方必须持有 {@link #capacityLock}。
+     *
+     * 移除前先拿会话锁，并在锁内**重新判定空闲**：否则"判断空闲 -> 等待锁 -> 移除"
+     * 期间新到的 transcript/subscribe 会操作一个已经脱离 Map 的会话（返工项：回收竞态）。
+     * 锁顺序固定为 capacityLock -> state，transcript/subscribe 只拿 state，不会反向加锁。
+     */
     private List<ManagedSession> removeExpiredLocked(Instant now) {
         List<ManagedSession> expired = new ArrayList<>();
         for (Map.Entry<String, ManagedSession> entry : sessions.entrySet()) {
@@ -280,12 +289,25 @@ public class SessionManager {
             if (state.idleFor(now).compareTo(idleTtl) < 0) {
                 continue;
             }
-            if (sessions.remove(entry.getKey(), state)) {
-                releaseTenantSlot(state.tenantId());
-                expired.add(state);
+            synchronized (state) {
+                // 等锁期间可能已有新帧/订阅把它续活，重新判定后再移除
+                if (state.idleFor(Instant.now()).compareTo(idleTtl) < 0) {
+                    continue;
+                }
+                if (sessions.remove(entry.getKey(), state)) {
+                    releaseTenantSlot(state.tenantId());
+                    expired.add(state);
+                }
             }
         }
         return expired;
+    }
+
+    /** 会话锁内的 Map 身份确认：被并发回收到 Map 之外的会话一律按 404 处理 */
+    private void requireTrackedLocked(String sessionId, ManagedSession state) {
+        if (sessions.get(sessionId) != state) {
+            throw notFound(sessionId);
+        }
     }
 
     private void evict(List<ManagedSession> expired) {

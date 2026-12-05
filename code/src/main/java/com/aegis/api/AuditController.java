@@ -25,7 +25,9 @@ import org.springframework.web.server.ResponseStatusException;
  * 同步接口会把调用方（通常是离线任务）挂死。查询接口返回不可变快照，
  * 可直接用于报告落盘/前端轮询。
  *
- * 报告当前只驻留内存（进程重启即丢），落库与导出列入遗留。
+ * 报告落 {@code audit_job}：本实例优先读热缓存，否则读库（重启/多实例可查）；
+ * 执行仍在本实例虚拟线程上，不保证任务跨实例迁移。
+ * 业务提交不允许自选版本；指定任意已注册版本请用 {@code /api/v1/admin/audit/replay}（ADMIN）。
  */
 @RestController
 @RequestMapping("/api/v1/audit")

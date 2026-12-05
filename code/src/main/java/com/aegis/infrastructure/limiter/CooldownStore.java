@@ -17,4 +17,12 @@ interface CooldownStore {
      * 实现必须原子（Redis {@code SET key 1 NX EX ttl}），否则并发两次外呼会同时放行。
      */
     boolean markIfAbsent(String key, Duration ttl);
+
+    /**
+     * 释放占位（呼叫未真正发起/下游失败时的补偿）
+     *
+     * 语义：删除冷却键，让下一次调用不必等满最小间隔。
+     * 实现不保证"键一定存在"，删除不存在的键是幂等操作。
+     */
+    void release(String key);
 }

@@ -18,10 +18,13 @@ import org.springframework.stereotype.Component;
  * Outbox 调度器：轮询 NEW 记录，**原子领取**后投递，失败按指数退避重试
  *
  * 语义：至少一次（at-least-once）。下游需按 decisionId 幂等消费。
- * 领取协议（H-06）：
- * 1. 先回收租约过期的 PROCESSING（实例崩溃自愈）；
- * 2. 查候选 NEW，逐条执行 {@code UPDATE ... WHERE status=NEW}，只有影响行数=1 的实例获得投递权；
- * 3. 租约期内其它实例不会重复投递；投递成功/失败后清空租约。
+ * 事务边界（返工项 H-06）：
+ * 1. 领取/回收/状态回写都走 {@link OutboxLeaseStore} 的独立短事务，
+ *    因此 {@code scheduledDispatch()} 无调用方事务也能工作；
+ * 2. publisher 调用**不在事务内**，避免长事务占连接/等下游；
+ * 3. 领取协议：先回收租约过期的 PROCESSING（实例崩溃自愈），
+ *    再对候选逐条执行 {@code UPDATE ... WHERE status=NEW}，影响行数=1 才有投递权。
+ *
  * 仍存在的重复窗口：投递成功但进程在标记 SENT 前崩溃 -> 租约到期后重投，
  * 这是 at-least-once 的固有代价，必须由下游按 decisionId 幂等兜住。
  *
@@ -34,30 +37,20 @@ public class OutboxDispatcher {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxDispatcher.class);
 
-    /** 退避上限：2^6 = 64 秒 */
-    private static final int MAX_BACKOFF_SHIFT = 6;
-
     private final DecisionOutboxRepository repository;
     private final OutboxPublisher publisher;
+    private final OutboxLeaseStore leaseStore;
     private final int batchSize;
     private final int maxRetries;
     private final long leaseSeconds;
     /** 实例标识：写进 lease_owner，排障时能看出是哪个实例领走的 */
     private final String instanceId = "outbox-" + UUID.randomUUID();
 
-    /** 兼容旧构造（单测）：租约默认 60 秒 */
-    public OutboxDispatcher(
-            DecisionOutboxRepository repository,
-            OutboxPublisher publisher,
-            int batchSize,
-            int maxRetries) {
-        this(repository, publisher, batchSize, maxRetries, 60);
-    }
-
     @Autowired
     public OutboxDispatcher(
             DecisionOutboxRepository repository,
             OutboxPublisher publisher,
+            OutboxLeaseStore leaseStore,
             @Value("${aegis.outbox.batch-size:50}") int batchSize,
             @Value("${aegis.outbox.max-retries:5}") int maxRetries,
             @Value("${aegis.outbox.lease-seconds:60}") long leaseSeconds) {
@@ -72,6 +65,7 @@ public class OutboxDispatcher {
         }
         this.repository = repository;
         this.publisher = publisher;
+        this.leaseStore = leaseStore;
         this.batchSize = batchSize;
         this.maxRetries = maxRetries;
         this.leaseSeconds = leaseSeconds;
@@ -84,40 +78,31 @@ public class OutboxDispatcher {
      */
     public int dispatchPending() {
         Instant now = Instant.now();
-        reclaimExpiredLeases(now);
+        int reclaimed = leaseStore.reclaimExpired(now);
+        if (reclaimed > 0) {
+            log.warn("[outbox] reclaimed {} expired lease(s) from crashed/stopped instances", reclaimed);
+        }
 
         List<DecisionOutboxEntity> candidates = repository.findDispatchable(
                 OutboxStatus.NEW, now, PageRequest.of(0, batchSize));
         int sent = 0;
         for (DecisionOutboxEntity record : candidates) {
             Instant leaseUntil = Instant.now().plusSeconds(leaseSeconds);
-            int claimed = repository.claim(record.getId(), instanceId,
-                    OutboxStatus.PROCESSING, OutboxStatus.NEW, leaseUntil);
+            int claimed = leaseStore.claim(record.getId(), instanceId, leaseUntil);
             if (claimed != 1) {
                 // 已被其它实例领走：本轮跳过，不做任何投递
                 continue;
             }
-            record.markProcessing(instanceId, leaseUntil);
             try {
                 publisher.publish(record.getDecisionId(), record.getPayload());
-                record.markSent(Instant.now());
-                repository.save(record);
+                leaseStore.markSent(record.getId());
                 sent++;
             } catch (RuntimeException e) {
-                record.markFailed(e.getMessage(), maxRetries, nextAttemptAt(record.getRetryCount()));
-                repository.save(record);
-                log.warn("[outbox] publish failed decisionId={} retry={} status={}",
-                        record.getDecisionId(), record.getRetryCount(), record.getStatus(), e);
+                leaseStore.markFailed(record.getId(), e.getMessage(), maxRetries);
+                log.warn("[outbox] publish failed decisionId={}", record.getDecisionId(), e);
             }
         }
         return sent;
-    }
-
-    private void reclaimExpiredLeases(Instant now) {
-        int reclaimed = repository.reclaimExpired(OutboxStatus.PROCESSING, OutboxStatus.NEW, now);
-        if (reclaimed > 0) {
-            log.warn("[outbox] reclaimed {} expired lease(s) from crashed/stopped instances", reclaimed);
-        }
     }
 
     @Scheduled(fixedDelayString = "${aegis.outbox.poll-interval-ms:5000}")
@@ -128,11 +113,5 @@ public class OutboxDispatcher {
             // 调度线程不能因单轮异常终止
             log.error("[outbox] dispatch round failed", e);
         }
-    }
-
-    /** 指数退避：2,4,8,16,32,64 秒封顶 */
-    private static Instant nextAttemptAt(int retryCount) {
-        long seconds = 1L << Math.min(retryCount + 1, MAX_BACKOFF_SHIFT);
-        return Instant.now().plusSeconds(seconds);
     }
 }

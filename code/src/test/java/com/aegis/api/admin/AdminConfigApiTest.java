@@ -62,7 +62,7 @@ class AdminConfigApiTest {
         com.aegis.infrastructure.admin.PrecheckLimitsService service =
                 new com.aegis.infrastructure.admin.PrecheckLimitsService(repository, holder, defaults());
         // 生产里 controller 与判定路径注入的是同一个 Holder Bean（H-02 回归点）
-        LimitsAdminController controller = new LimitsAdminController(holder, service);
+        LimitsAdminController controller = new LimitsAdminController(holder, service, openGuard());
 
         assertEquals(2, controller.current().phoneDaily());
 
@@ -78,7 +78,7 @@ class AdminConfigApiTest {
         BlacklistCache cache = mock(BlacklistCache.class);
         when(cache.list("t1")).thenReturn(List.of("phone:13800000000"));
         BlacklistAdminController controller = new BlacklistAdminController(provider(cache),
-                mock(com.aegis.infrastructure.admin.BlacklistChangeLogRepository.class), openGuard());
+                mock(com.aegis.infrastructure.admin.BlacklistChangeLogService.class), openGuard());
 
         BlacklistView view = controller.add("t1",
                 new BlacklistMutationRequest(List.of("phone:13800000000"), "法务-张三"));
@@ -91,7 +91,7 @@ class AdminConfigApiTest {
     @Test
     void blacklistAdminReturns503WhenCapabilityNotConfigured() {
         BlacklistAdminController controller = new BlacklistAdminController(provider(null),
-                mock(com.aegis.infrastructure.admin.BlacklistChangeLogRepository.class), openGuard());
+                mock(com.aegis.infrastructure.admin.BlacklistChangeLogService.class), openGuard());
 
         ResponseStatusException e = assertThrows(ResponseStatusException.class,
                 () -> controller.list("t1"));
@@ -103,8 +103,30 @@ class AdminConfigApiTest {
         BlacklistCache cache = mock(BlacklistCache.class);
         when(cache.list("t1")).thenReturn(List.of());
         BlacklistAdminController controller = new BlacklistAdminController(provider(cache),
-                mock(com.aegis.infrastructure.admin.BlacklistChangeLogRepository.class), openGuard());
+                mock(com.aegis.infrastructure.admin.BlacklistChangeLogService.class), openGuard());
 
         assertFalse(controller.list("t1").loaded(), "空名单不应显示为已加载（会误导运营以为配好了）");
+    }
+
+    @Test
+    void blacklistRollsBackAuditWhenStoreFails() {
+        BlacklistCache cache = mock(BlacklistCache.class);
+        org.mockito.Mockito.doThrow(new IllegalStateException("redis down"))
+                .when(cache).add(org.mockito.ArgumentMatchers.eq("t1"), org.mockito.ArgumentMatchers.anyList());
+        com.aegis.infrastructure.admin.BlacklistChangeLogService changeLog =
+                mock(com.aegis.infrastructure.admin.BlacklistChangeLogService.class);
+        when(changeLog.record(org.mockito.ArgumentMatchers.eq("t1"),
+                org.mockito.ArgumentMatchers.anyList(),
+                org.mockito.ArgumentMatchers.eq(com.aegis.infrastructure.admin.BlacklistChangeLogEntity.Action.ADD),
+                org.mockito.ArgumentMatchers.anyString())).thenReturn(List.of("c-1", "c-2"));
+        BlacklistAdminController controller = new BlacklistAdminController(
+                provider(cache), changeLog, openGuard());
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> controller.add("t1", new BlacklistMutationRequest(
+                        List.of("phone:13800000000"), "伪造-运营")));
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, error.getStatusCode());
+        verify(changeLog).discard(List.of("c-1", "c-2"));
     }
 }

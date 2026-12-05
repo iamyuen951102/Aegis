@@ -177,7 +177,7 @@ public class PrecheckService {
         if (hasText(command.phone()) && callCooldown != null) {
             CallCooldown cooldown = callCooldown.getIfAvailable();
             if (cooldown != null && limits.phoneMinIntervalMinutes() > 0) {
-                exceeded |= !cooldown.allow(command.tenantId(), command.phone().trim(), limits.phoneMinInterval());
+                exceeded |= !cooldown.reserve(command.tenantId(), command.phone().trim(), limits.phoneMinInterval());
             }
         }
         return exceeded;

@@ -42,8 +42,9 @@ import org.springframework.stereotype.Service;
  * 4. **任务状态可查**：提交返回快照（正常异步执行器下为 {@code PENDING}；若注入同步执行器，
  *    任务可能已跑完，快照直接是 {@code COMPLETED}）；同一 jobId 重复执行是幂等的。
  *
- * 当前报告只驻留内存（{@code max-retained-jobs} 上限，按完成时间淘汰），
- * 落库/导出列入遗留 —— 先保证"能查、能复现"，再谈持久化。
+ * 报告持久化到 {@code audit_job}（状态/计数/结果 JSON/错误/租户），
+ * 本实例 Map 只是热缓存（{@code max-retained-jobs} 上限，按完成时间淘汰已完成任务）；
+ * 查询在本实例找不到时回落数据库，因此重启或请求落到另一实例仍可查到。
  */
 @Service
 public class AuditService {
@@ -59,6 +60,7 @@ public class AuditService {
     private final int maxSessions;
     private final int maxRetainedJobs;
     private final AegisMetrics metrics;
+    private final AuditJobPersister persister;
     private final ConcurrentMap<String, JobState> jobs = new ConcurrentHashMap<>();
 
     @Autowired
@@ -68,7 +70,8 @@ public class AuditService {
             @org.springframework.beans.factory.annotation.Qualifier("auditExecutor") Executor executor,
             @Value("${aegis.agent.audit.max-sessions:500}") int maxSessions,
             @Value("${aegis.agent.audit.max-retained-jobs:100}") int maxRetainedJobs,
-            AegisMetrics metrics) {
+            AegisMetrics metrics,
+            AuditJobPersister persister) {
         this.ruleExecutionService = Objects.requireNonNull(ruleExecutionService, "ruleExecutionService cannot be null");
         this.versionSelector = Objects.requireNonNull(versionSelector, "versionSelector cannot be null");
         this.executor = Objects.requireNonNull(executor, "executor cannot be null");
@@ -81,6 +84,7 @@ public class AuditService {
         this.maxSessions = maxSessions;
         this.maxRetainedJobs = maxRetainedJobs;
         this.metrics = Objects.requireNonNull(metrics, "metrics cannot be null");
+        this.persister = Objects.requireNonNull(persister, "persister cannot be null");
     }
 
     /** 轻量装配（单测用）：不接指标注册表 */
@@ -90,28 +94,62 @@ public class AuditService {
             Executor executor,
             int maxSessions,
             int maxRetainedJobs) {
-        this(ruleExecutionService, versionSelector, executor, maxSessions, maxRetainedJobs, AegisMetrics.noop());
+        this(ruleExecutionService, versionSelector, executor, maxSessions, maxRetainedJobs,
+                AegisMetrics.noop(), AuditJobPersister.noop());
+    }
+
+    /** 轻量装配 + 显式持久化（集成测试模拟"重启后仍可查"） */
+    public AuditService(
+            RuleExecutionService ruleExecutionService,
+            VersionSelector versionSelector,
+            Executor executor,
+            int maxSessions,
+            int maxRetainedJobs,
+            AuditJobPersister persister) {
+        this(ruleExecutionService, versionSelector, executor, maxSessions, maxRetainedJobs,
+                AegisMetrics.noop(), persister);
     }
 
     /**
-     * 提交批量质检任务（异步）
+     * 提交批量质检任务（业务路径，异步）
+     *
+     * 普通调用方**不能自选规则版本**：显式版本必须等于服务端本租户当前版本
+     * （或配置白名单），否则 422；受控回放走 {@link #submitReplay(AuditRequest)}（ADMIN）。
      *
      * @return 任务快照（异步执行器下为 PENDING；注入同步执行器时可能已 COMPLETED）
      * @throws IllegalArgumentException 会话数超过上限（调用方应拆分批次）
      */
     public AuditJob submit(AuditRequest request) {
+        return submit(request, false);
+    }
+
+    /**
+     * 受控回放：允许指定任意**已注册**版本（不要求等于当前灰度/默认版本）。
+     *
+     * 仅供管理端回放/对比使用（`/api/v1/admin/audit/replay`，要求 ADMIN 角色）；
+     * 版本存在性仍由规则目录校验（未知版本 422）。
+     */
+    public AuditJob submitReplay(AuditRequest request) {
+        return submit(request, true);
+    }
+
+    private AuditJob submit(AuditRequest request, boolean replay) {
         Objects.requireNonNull(request, "request cannot be null");
         if (request.sessions().size() > maxSessions) {
             throw new IllegalArgumentException(
                     "too many sessions in one batch: " + request.sessions().size() + " > " + maxSessions);
         }
         String jobId = UlidCreator.getUlid().toString();
-        String ruleVersion = versionSelector.selectTrusted(request.tenantId(), request.ruleVersion());
+        // 业务路径走 select（白名单/本租户当前版本）；回放路径走 selectTrusted（仍需目录校验）
+        String ruleVersion = replay
+                ? versionSelector.selectTrusted(request.tenantId(), request.ruleVersion())
+                : versionSelector.select(request.tenantId(), request.ruleVersion());
         // 未知版本必须在提交时暴露（IllegalStateException -> 422），
         // 否则会变成"每一通会话都质检失败"，把配置错误伪装成数据质量问题
         ruleExecutionService.requireVersion(ruleVersion);
         JobState state = new JobState(jobId, request, ruleVersion);
         jobs.put(jobId, state);
+        persist(state, "submit");
         evictIfNeeded();
         CompletableFuture.runAsync(() -> run(jobId), executor);
         log.info("质检任务提交：job={} tenant={} sessions={} ruleVersion={}",
@@ -140,6 +178,7 @@ public class AuditService {
         if (!job.markRunning()) {
             return job.snapshot();
         }
+        persist(job, "start");
         try {
             List<AuditSessionInput> sessions = job.request().sessions();
             List<CompletableFuture<AuditSessionResult>> futures = new ArrayList<>(sessions.size());
@@ -162,12 +201,14 @@ public class AuditService {
                 }
             }
             job.complete();
+            persist(job, "complete");
             metrics.auditBatch(System.nanoTime() - startedAtNanos,
                     job.processed().get(), job.failures().get());
             log.info("质检任务完成：job={} processed={} failed={} findings={}",
                     jobId, job.processed().get(), job.failures().get(), job.snapshot().findingCount());
         } catch (RuntimeException e) {
             job.fail(e.getMessage());
+            persist(job, "fail");
             metrics.auditBatch(System.nanoTime() - startedAtNanos,
                     job.processed().get(), job.failures().get());
             log.error("质检任务失败：job={}", jobId, e);
@@ -178,12 +219,25 @@ public class AuditService {
     /** 查询任务快照 */
     public Optional<AuditJob> find(String jobId) {
         JobState state = jobId == null ? null : jobs.get(jobId);
-        return state == null ? Optional.empty() : Optional.of(state.snapshot());
+        if (state != null) {
+            return Optional.of(state.snapshot());
+        }
+        // 本实例没有（重启后/请求落到另一实例）：从数据库读最后一次快照
+        return persister.find(jobId);
     }
 
     /** 当前驻留任务数（指标/测试用） */
     public int retainedJobCount() {
         return jobs.size();
+    }
+
+    /** 快照落库；失败只记录不阻断执行（但绝不影响查询口径：日志必须能定位） */
+    private void persist(JobState job, String stage) {
+        try {
+            persister.save(job.snapshot());
+        } catch (RuntimeException e) {
+            log.error("质检报告持久化失败：job={} stage={}", job.jobId(), stage, e);
+        }
     }
 
     private AuditSessionResult auditOne(String ruleVersion, AuditSessionInput input) {
