@@ -230,9 +230,14 @@ GET /api/v1/sessions/{sessionId}/stream
 POST /api/v1/sessions/{sessionId}/end   { "reason": "COMPLETED" }
 ```
 
+> **会话元数据持久化**：create/end 与活动时间（节流 5 秒）写 `call_session`；
+> 实例崩溃留下的陈旧 ACTIVE 由定时任务回收为 ABORTED。
+> 窗口/SSE 仍是实例内状态：多实例部署需要 **sticky routing**，请求落到非宿主实例时返回 **410**
+> （会话在别的实例上），未知会话仍是 404。
+>
 > 告警载荷**刻意不含通话原文**（前端日志/代理日志会留存），原文仅以脱敏片段落库。
-> 当前**没有**公开的违规/审计查询接口：`violationId` 只能由内部运维查库核对，
-> 文档不再把它描述成已提供的 API（审查项 M-08）。
+> `violationId` 可通过 `GET /api/v1/violations/{id}` 查询（脱敏、租户边界、访问留痕），
+> 列表接口见下文"违规/审计查询"。
 > 话术建议（Advisor Agent）为 P2 可选能力，当前未实现，因此**没有** `/api/v1/advisor/*` 接口。
 
 ### 事后质检与受控回放
@@ -271,7 +276,7 @@ GET /api/v1/violations?tenantId=demo&caseId=C1&from=2026-12-01T00:00:00Z&page=0&
 
 ## 📂 项目结构
 
-```
+```text
 Aegis/
 ├── code/                           # 源代码
 │   ├── src/
@@ -349,7 +354,7 @@ end
 
 保证决策与留痕在同一事务内的最终一致性：
 
-```
+```text
 业务逻辑 + decision_event + decision_outbox → 同一事务提交
 后台消费者 → 读取outbox → 发送到下游 → 标记已发送
 ```
@@ -374,7 +379,7 @@ public record Block(
 ## 📊 性能指标
 
 | 指标 | 目标 | 现状 |
-|------|------|------|
+| --- | --- | --- |
 | 事前闸门 P99 延迟 | < 50ms | 规则内存执行（Drools + 版本化 DRL），由 `aegis_precheck_duration_seconds` 直方图持续观测 |
 | 事中稽查响应时间 | < 500ms | AC 自动机初筛 < 1ms；LLM 二次确认异步、有超时与预算上限，降级时记 `outcome="degraded"` |
 | 频次限流 | P99 < 5ms | Redis Lua 单次往返（`INCR` + `EXPIRE` 原子）；存储故障时按 `aegis.limiter.precheck.fail-closed-on-error` 决定（**默认拦截**并标记 `degraded`） |

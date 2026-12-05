@@ -33,7 +33,7 @@ class FlywayH2MigrationTest {
         assertTrue(applied != null && applied >= 1, "至少应用了一个迁移");
 
         for (String table : new String[]{"decision_event", "decision_outbox", "violation",
-                "precheck_limits_config", "blacklist_change_log", "audit_job"}) {
+                "precheck_limits_config", "blacklist_change_log", "audit_job", "call_session"}) {
             Integer count = jdbcTemplate.queryForObject(
                     "select count(*) from information_schema.tables where table_name = ?",
                     Integer.class, table.toUpperCase());

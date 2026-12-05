@@ -313,7 +313,7 @@ class SessionManagerTest {
 
     private SessionManager limited(int maxSessions, int maxPerTenant, long idleTtlSeconds) {
         return new SessionManager(guardAgent, versionSelector, violationService, 3,
-                maxSessions, maxPerTenant, idleTtlSeconds);
+                maxSessions, maxPerTenant, idleTtlSeconds, null);
     }
 
     @Test

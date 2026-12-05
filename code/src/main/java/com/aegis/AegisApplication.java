@@ -2,7 +2,6 @@ package com.aegis;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * Aegis Platform 主应用
@@ -10,7 +9,6 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  * @author 刘中源
  */
 @SpringBootApplication
-@EnableScheduling
 public class AegisApplication {
 
     public static void main(String[] args) {

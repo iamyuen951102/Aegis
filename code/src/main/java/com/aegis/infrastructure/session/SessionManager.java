@@ -58,6 +58,10 @@ import org.springframework.web.server.ResponseStatusException;
  * 5. **容量有界**：会话表不再是只增不减的无界 Map（历史缺陷 H-03）。
  *    全局会话数、单租户会话数、空闲 TTL 三重限制；超限创建返回 503/429，
  *    空闲会话由后台清理任务回收并同步回收 GuardAgent 窗口与订阅者。
+ * 6. **元数据持久化**（P1-4）：create/end/活动节流刷新写 `call_session`；
+ *    窗口、订阅者、去重游标仍是实例内状态。内存未命中但库里仍 ACTIVE 的会话返回 410
+ *    （在别的实例上，需 sticky routing），避免把"正在通话"误判成 404；
+ *    实例崩溃留下的陈旧 ACTIVE 由 `SessionRegistry` 定时回收为 ABORTED。
  */
 @Service
 public class SessionManager {
@@ -79,6 +83,8 @@ public class SessionManager {
     private final int maxSessions;
     private final int maxSessionsPerTenant;
     private final Duration idleTtl;
+    /** 可为 null：单元测试的轻量装配不落库 */
+    private final SessionRegistry registry;
     /** 容量核算锁：只保护计数与 map 增删，不覆盖 transcript 的业务执行 */
     private final Object capacityLock = new Object();
     private final ConcurrentMap<String, AtomicInteger> perTenantCount = new ConcurrentHashMap<>();
@@ -91,7 +97,7 @@ public class SessionManager {
             ViolationService violationService,
             int alertDedupeFrames) {
         this(guardAgent, versionSelector, violationService, alertDedupeFrames,
-                Integer.MAX_VALUE, Integer.MAX_VALUE, 3600L);
+                Integer.MAX_VALUE, Integer.MAX_VALUE, 3600L, null);
     }
 
     @Autowired
@@ -102,7 +108,8 @@ public class SessionManager {
             @Value("${aegis.agent.guard.alert-dedupe-frames:3}") int alertDedupeFrames,
             @Value("${aegis.session.max-sessions:5000}") int maxSessions,
             @Value("${aegis.session.max-sessions-per-tenant:1000}") int maxSessionsPerTenant,
-            @Value("${aegis.session.idle-ttl-seconds:3600}") long idleTtlSeconds) {
+            @Value("${aegis.session.idle-ttl-seconds:3600}") long idleTtlSeconds,
+            SessionRegistry registry) {
         this.guardAgent = Objects.requireNonNull(guardAgent, "guardAgent cannot be null");
         this.versionSelector = Objects.requireNonNull(versionSelector, "versionSelector cannot be null");
         this.violationService = Objects.requireNonNull(violationService, "violationService cannot be null");
@@ -119,6 +126,7 @@ public class SessionManager {
         this.maxSessions = maxSessions;
         this.maxSessionsPerTenant = maxSessionsPerTenant;
         this.idleTtl = Duration.ofSeconds(idleTtlSeconds);
+        this.registry = registry;
     }
 
     // ---------------------------------------------------------------- 生命周期
@@ -142,6 +150,10 @@ public class SessionManager {
             }
             sessions.put(session.sessionId().value(), new ManagedSession(session));
             tenantCount.incrementAndGet();
+        }
+        // 先落元数据再返回：落库失败则创建失败（避免出现"调用方拿到 sessionId 但系统查不到"）
+        if (registry != null) {
+            registry.created(session);
         }
         // 回收在锁外执行：关闭订阅者/清理 GuardAgent 窗口不阻塞并发创建
         evict(expired);
@@ -168,6 +180,7 @@ public class SessionManager {
             releaseTenantSlot(state.tenantId());
         }
         guardAgent.endSession(sessionId);
+        persistEnded(sessionId, ended.status());
         log.info("会话结束：session={} status={}", sessionId, ended.status());
         return new EndedSession(sessionId, ended.status());
     }
@@ -179,6 +192,7 @@ public class SessionManager {
         synchronized (state) {
             requireTrackedLocked(sessionId, state);
             state.touch();
+            persistActivity(state, sessionId);
             CallSession session = state.current();
             if (session.status() != SessionStatus.ACTIVE) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -227,6 +241,7 @@ public class SessionManager {
                 throw notFound(sessionId);
             }
             state.touch();
+            persistActivity(state, sessionId);
             state.subscribers().add(stream);
         }
     }
@@ -321,6 +336,7 @@ public class SessionManager {
                 log.warn("空闲会话关闭订阅者失败（忽略）：session={}", sessionId, e);
             }
             guardAgent.endSession(sessionId);
+            persistEnded(sessionId, SessionStatus.ABORTED);
             log.info("空闲会话已回收：session={} tenant={} idleSeconds={}",
                     sessionId, state.tenantId(), state.idleSeconds(Instant.now()));
         }
@@ -335,10 +351,43 @@ public class SessionManager {
 
     private ManagedSession require(String sessionId) {
         ManagedSession state = sessionId == null ? null : sessions.get(sessionId);
-        if (state == null) {
-            throw notFound(sessionId);
+        if (state != null) {
+            return state;
         }
-        return state;
+        // 内存没有但库里仍 ACTIVE：会话在别的实例上（多实例需 sticky routing），明确 410 而不是 404
+        if (registry != null && registry.activeElsewhere(sessionId)) {
+            throw new ResponseStatusException(HttpStatus.GONE,
+                    "session is active on another instance; use sticky routing");
+        }
+        throw notFound(sessionId);
+    }
+
+    /** 活动时间落库（节流 5 秒，避免每帧一次写） */
+    private void persistActivity(ManagedSession state, String sessionId) {
+        if (registry == null) {
+            return;
+        }
+        Instant now = Instant.now();
+        if (state.markPersisted(now)) {
+            try {
+                registry.touched(sessionId, now);
+            } catch (RuntimeException e) {
+                // 活动刷新是尽力而为：失败不回滚本帧稽查结果
+                log.warn("会话活动时间落库失败：session={}", sessionId, e);
+            }
+        }
+    }
+
+    /** 终态落库（尽力而为；失败保留内存终态并记录错误） */
+    private void persistEnded(String sessionId, SessionStatus status) {
+        if (registry == null) {
+            return;
+        }
+        try {
+            registry.ended(sessionId, status);
+        } catch (RuntimeException e) {
+            log.error("会话终态落库失败：session={} status={}", sessionId, status, e);
+        }
     }
 
     private static ResponseStatusException notFound(String sessionId) {
@@ -371,10 +420,23 @@ public class SessionManager {
         private final Map<String, Long> lastAlertSeq = new HashMap<>();
         /** 最近一次活动时间：创建/注入/订阅都会刷新，供空闲回收判断 */
         private volatile Instant lastActivityAt;
+        /** 最近一次活动时间落库时间（节流 5 秒） */
+        private volatile Instant lastPersistedAt;
 
         private ManagedSession(CallSession session) {
             this.current = session;
             this.lastActivityAt = Instant.now();
+            this.lastPersistedAt = this.lastActivityAt;
+        }
+
+        /** @return true 表示本次需要落库（距上次落库 >= 5 秒） */
+        private boolean markPersisted(Instant now) {
+            Instant last = lastPersistedAt;
+            if (now.isBefore(last.plusSeconds(5))) {
+                return false;
+            }
+            lastPersistedAt = now;
+            return true;
         }
 
         private String tenantId() {
