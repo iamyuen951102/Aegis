@@ -4,6 +4,7 @@ import com.aegis.agent.audit.AuditJob;
 import com.aegis.agent.audit.AuditService;
 import com.aegis.api.dto.AuditJobResponse;
 import com.aegis.api.dto.AuditSubmitRequest;
+import com.aegis.security.TenantAccessGuard;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -32,14 +33,17 @@ import org.springframework.web.server.ResponseStatusException;
 public class AuditController {
 
     private final AuditService auditService;
+    private final TenantAccessGuard tenantAccessGuard;
 
-    public AuditController(AuditService auditService) {
+    public AuditController(AuditService auditService, TenantAccessGuard tenantAccessGuard) {
         this.auditService = auditService;
+        this.tenantAccessGuard = tenantAccessGuard;
     }
 
     @PostMapping
     @Operation(summary = "提交批量质检", description = "异步执行，返回 jobId；用 GET /audit/{jobId} 轮询结果")
     public ResponseEntity<AuditJobResponse> submit(@Valid @RequestBody AuditSubmitRequest request) {
+        tenantAccessGuard.verifyTenant(request.tenantId());
         AuditJob job = auditService.submit(request.toCommand());
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(AuditJobResponse.from(job));
     }
@@ -47,8 +51,9 @@ public class AuditController {
     @GetMapping("/{jobId}")
     @Operation(summary = "查询质检报告", description = "PENDING/RUNNING 时 results 可能不完整；COMPLETED 后稳定")
     public AuditJobResponse find(@PathVariable String jobId) {
-        return auditService.find(jobId)
-                .map(AuditJobResponse::from)
+        AuditJob job = auditService.find(jobId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "audit job not found"));
+        tenantAccessGuard.verifyTenant(job.tenantId());
+        return AuditJobResponse.from(job);
     }
 }

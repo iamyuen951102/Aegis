@@ -19,7 +19,7 @@ import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
  * **有 Redis 也不会装配**（已用探针实测：redisTemplates=1 而本配置的 bean=0）。
  * 放进 `META-INF/spring/...AutoConfiguration.imports` 后，求值顺序才正确。
  *
- * 接线点（尚未接入）：事前闸门用 `lookup` 取代调用方直传的 inBlacklist；
+ * 接线点（已接入）：事前闸门用 `lookup` 三态取代调用方自报的黑名单字段；
  * BLOCKED -> BLOCK，UNKNOWN 的处置需产品确认（建议 BLOCK 或强制转人工）。
  */
 @AutoConfiguration

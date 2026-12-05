@@ -14,6 +14,8 @@ import com.aegis.api.dto.BlacklistMutationRequest;
 import com.aegis.api.dto.BlacklistView;
 import com.aegis.api.dto.PrecheckLimitsView;
 import com.aegis.infrastructure.cache.BlacklistCache;
+import com.aegis.security.AegisSecurityProperties;
+import com.aegis.security.TenantAccessGuard;
 import java.time.ZoneId;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -25,6 +27,11 @@ import org.springframework.web.server.ResponseStatusException;
  * 管理端配置接口：实时生效 + 能力缺失时明确报错（不假装成功）
  */
 class AdminConfigApiTest {
+
+    /** 测试默认关闭认证（与本地/demo 一致），授权行为由 SecurityApiKeyTest 覆盖 */
+    private static TenantAccessGuard openGuard() {
+        return new TenantAccessGuard(new AegisSecurityProperties());
+    }
 
     private static PrecheckLimits defaults() {
         return new PrecheckLimits(3, 3, 2, 2, 3, 1, 120, 60, 1, 12,
@@ -51,10 +58,11 @@ class AdminConfigApiTest {
                 .thenReturn(java.util.Optional.empty());
         when(repository.save(org.mockito.ArgumentMatchers.any()))
                 .thenAnswer(invocation -> invocation.getArgument(0));
+        PrecheckLimitsHolder holder = new PrecheckLimitsHolder(defaults());
         com.aegis.infrastructure.admin.PrecheckLimitsService service =
-                new com.aegis.infrastructure.admin.PrecheckLimitsService(repository, defaults());
-        // 生产里 controller 用的就是 service 的 holder（同一个 Bean），这里保持一致
-        LimitsAdminController controller = new LimitsAdminController(service.holder(), service);
+                new com.aegis.infrastructure.admin.PrecheckLimitsService(repository, holder, defaults());
+        // 生产里 controller 与判定路径注入的是同一个 Holder Bean（H-02 回归点）
+        LimitsAdminController controller = new LimitsAdminController(holder, service);
 
         assertEquals(2, controller.current().phoneDaily());
 
@@ -70,7 +78,7 @@ class AdminConfigApiTest {
         BlacklistCache cache = mock(BlacklistCache.class);
         when(cache.list("t1")).thenReturn(List.of("phone:13800000000"));
         BlacklistAdminController controller = new BlacklistAdminController(provider(cache),
-                mock(com.aegis.infrastructure.admin.BlacklistChangeLogRepository.class));
+                mock(com.aegis.infrastructure.admin.BlacklistChangeLogRepository.class), openGuard());
 
         BlacklistView view = controller.add("t1",
                 new BlacklistMutationRequest(List.of("phone:13800000000"), "法务-张三"));
@@ -83,7 +91,7 @@ class AdminConfigApiTest {
     @Test
     void blacklistAdminReturns503WhenCapabilityNotConfigured() {
         BlacklistAdminController controller = new BlacklistAdminController(provider(null),
-                mock(com.aegis.infrastructure.admin.BlacklistChangeLogRepository.class));
+                mock(com.aegis.infrastructure.admin.BlacklistChangeLogRepository.class), openGuard());
 
         ResponseStatusException e = assertThrows(ResponseStatusException.class,
                 () -> controller.list("t1"));
@@ -95,7 +103,7 @@ class AdminConfigApiTest {
         BlacklistCache cache = mock(BlacklistCache.class);
         when(cache.list("t1")).thenReturn(List.of());
         BlacklistAdminController controller = new BlacklistAdminController(provider(cache),
-                mock(com.aegis.infrastructure.admin.BlacklistChangeLogRepository.class));
+                mock(com.aegis.infrastructure.admin.BlacklistChangeLogRepository.class), openGuard());
 
         assertFalse(controller.list("t1").loaded(), "空名单不应显示为已加载（会误导运营以为配好了）");
     }

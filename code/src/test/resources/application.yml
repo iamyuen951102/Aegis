@@ -45,6 +45,9 @@ aegis:
   outbox:
     # 测试里不启后台轮询，需要时直接调用 OutboxDispatcher#dispatchPending
     scheduling-enabled: false
+  session:
+    # 测试不启空闲回收定时任务，避免后台线程干扰断言
+    cleanup-enabled: false
 
 logging:
   level:

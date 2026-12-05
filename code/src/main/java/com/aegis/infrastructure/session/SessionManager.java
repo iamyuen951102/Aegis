@@ -12,6 +12,7 @@ import com.aegis.domain.model.Speaker;
 import com.aegis.domain.model.TenantId;
 import com.aegis.infrastructure.violation.ViolationService;
 import com.aegis.rule.VersionSelector;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -21,10 +22,13 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -51,6 +55,9 @@ import org.springframework.web.server.ResponseStatusException;
  * 4. **持锁范围**：`transcript` 在会话锁内完成稽查，包括可能的 LLM 二次确认（≤3s）。
  *    因此单会话的帧处理是串行的，吞吐上限受模型延迟约束；这是有意为之
  *    （乱序处理会让窗口内容不可解释），且同一会话本来只有一路音视频流。
+ * 5. **容量有界**：会话表不再是只增不减的无界 Map（历史缺陷 H-03）。
+ *    全局会话数、单租户会话数、空闲 TTL 三重限制；超限创建返回 503/429，
+ *    空闲会话由后台清理任务回收并同步回收 GuardAgent 窗口与订阅者。
  */
 @Service
 public class SessionManager {
@@ -69,20 +76,49 @@ public class SessionManager {
     private final VersionSelector versionSelector;
     private final ViolationService violationService;
     private final int alertDedupeFrames;
+    private final int maxSessions;
+    private final int maxSessionsPerTenant;
+    private final Duration idleTtl;
+    /** 容量核算锁：只保护计数与 map 增删，不覆盖 transcript 的业务执行 */
+    private final Object capacityLock = new Object();
+    private final ConcurrentMap<String, AtomicInteger> perTenantCount = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, ManagedSession> sessions = new ConcurrentHashMap<>();
 
+    /** 单测/轻量装配：不启用容量上限（保持旧构造语义） */
     public SessionManager(
             GuardAgent guardAgent,
             VersionSelector versionSelector,
             ViolationService violationService,
-            @Value("${aegis.agent.guard.alert-dedupe-frames:3}") int alertDedupeFrames) {
+            int alertDedupeFrames) {
+        this(guardAgent, versionSelector, violationService, alertDedupeFrames,
+                Integer.MAX_VALUE, Integer.MAX_VALUE, 3600L);
+    }
+
+    @Autowired
+    public SessionManager(
+            GuardAgent guardAgent,
+            VersionSelector versionSelector,
+            ViolationService violationService,
+            @Value("${aegis.agent.guard.alert-dedupe-frames:3}") int alertDedupeFrames,
+            @Value("${aegis.session.max-sessions:5000}") int maxSessions,
+            @Value("${aegis.session.max-sessions-per-tenant:1000}") int maxSessionsPerTenant,
+            @Value("${aegis.session.idle-ttl-seconds:3600}") long idleTtlSeconds) {
         this.guardAgent = Objects.requireNonNull(guardAgent, "guardAgent cannot be null");
         this.versionSelector = Objects.requireNonNull(versionSelector, "versionSelector cannot be null");
         this.violationService = Objects.requireNonNull(violationService, "violationService cannot be null");
         if (alertDedupeFrames < 1) {
             throw new IllegalArgumentException("alert-dedupe-frames must be positive");
         }
+        if (maxSessions < 1 || maxSessionsPerTenant < 1) {
+            throw new IllegalArgumentException("session limits must be positive");
+        }
+        if (idleTtlSeconds < 1) {
+            throw new IllegalArgumentException("session idle-ttl-seconds must be positive");
+        }
         this.alertDedupeFrames = alertDedupeFrames;
+        this.maxSessions = maxSessions;
+        this.maxSessionsPerTenant = maxSessionsPerTenant;
+        this.idleTtl = Duration.ofSeconds(idleTtlSeconds);
     }
 
     // ---------------------------------------------------------------- 生命周期
@@ -92,7 +128,23 @@ public class SessionManager {
         CallSession session = CallSession.create(
                 new TenantId(tenantId), new CaseId(caseId), new AgentId(agentId),
                 RULE_PACKAGE_PLACEHOLDER, ruleVersion);
-        sessions.put(session.sessionId().value(), new ManagedSession(session));
+        List<ManagedSession> expired;
+        synchronized (capacityLock) {
+            expired = removeExpiredLocked(Instant.now());
+            if (sessions.size() >= maxSessions) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "session capacity reached, retry later");
+            }
+            AtomicInteger tenantCount = perTenantCount.computeIfAbsent(tenantId, key -> new AtomicInteger());
+            if (tenantCount.get() >= maxSessionsPerTenant) {
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                        "tenant session quota exceeded");
+            }
+            sessions.put(session.sessionId().value(), new ManagedSession(session));
+            tenantCount.incrementAndGet();
+        }
+        // 回收在锁外执行：关闭订阅者/清理 GuardAgent 窗口不阻塞并发创建
+        evict(expired);
         log.info("会话创建：session={} tenant={} case={} ruleVersion={}",
                 session.sessionId().value(), tenantId, caseId, ruleVersion);
         return new CreatedSession(session.sessionId().value(), ruleVersion, session.startedAt());
@@ -111,7 +163,9 @@ public class SessionManager {
             state.update(ended);
             state.closeAll();
         }
-        sessions.remove(sessionId, state);
+        if (sessions.remove(sessionId, state)) {
+            releaseTenantSlot(state.tenantId());
+        }
         guardAgent.endSession(sessionId);
         log.info("会话结束：session={} status={}", sessionId, ended.status());
         return new EndedSession(sessionId, ended.status());
@@ -122,6 +176,7 @@ public class SessionManager {
     public TranscriptOutcome transcript(String sessionId, Speaker speaker, String text) {
         ManagedSession state = require(sessionId);
         synchronized (state) {
+            state.touch();
             CallSession session = state.current();
             if (session.status() != SessionStatus.ACTIVE) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -168,6 +223,7 @@ public class SessionManager {
             if (state.current().status() != SessionStatus.ACTIVE) {
                 throw notFound(sessionId);
             }
+            state.touch();
             state.subscribers().add(stream);
         }
     }
@@ -190,6 +246,69 @@ public class SessionManager {
     /** 当前活跃会话数（指标/测试用） */
     public int activeSessionCount() {
         return sessions.size();
+    }
+
+    /**
+     * 会话所属租户（对象级授权用）
+     *
+     * @throws ResponseStatusException 404 会话不存在
+     */
+    public String tenantOf(String sessionId) {
+        return require(sessionId).tenantId();
+    }
+
+    /**
+     * 空闲会话回收
+     *
+     * 只移除超过 idle-ttl 的会话：正常结束仍以 {@link #end} 为准，清理任务只是兜底，
+     * 防止调用方只创建不结束把堆内存/订阅者拖满（H-03）。
+     */
+    @Scheduled(fixedDelayString = "${aegis.session.cleanup-interval-ms:60000}")
+    public void evictIdleSessions() {
+        List<ManagedSession> expired;
+        synchronized (capacityLock) {
+            expired = removeExpiredLocked(Instant.now());
+        }
+        evict(expired);
+    }
+
+    /** 调用方必须持有 {@link #capacityLock} */
+    private List<ManagedSession> removeExpiredLocked(Instant now) {
+        List<ManagedSession> expired = new ArrayList<>();
+        for (Map.Entry<String, ManagedSession> entry : sessions.entrySet()) {
+            ManagedSession state = entry.getValue();
+            if (state.idleFor(now).compareTo(idleTtl) < 0) {
+                continue;
+            }
+            if (sessions.remove(entry.getKey(), state)) {
+                releaseTenantSlot(state.tenantId());
+                expired.add(state);
+            }
+        }
+        return expired;
+    }
+
+    private void evict(List<ManagedSession> expired) {
+        for (ManagedSession state : expired) {
+            String sessionId = state.current().sessionId().value();
+            try {
+                synchronized (state) {
+                    state.closeAll();
+                }
+            } catch (RuntimeException e) {
+                log.warn("空闲会话关闭订阅者失败（忽略）：session={}", sessionId, e);
+            }
+            guardAgent.endSession(sessionId);
+            log.info("空闲会话已回收：session={} tenant={} idleSeconds={}",
+                    sessionId, state.tenantId(), state.idleSeconds(Instant.now()));
+        }
+    }
+
+    private void releaseTenantSlot(String tenantId) {
+        synchronized (capacityLock) {
+            perTenantCount.computeIfPresent(tenantId,
+                    (key, count) -> count.decrementAndGet() <= 0 ? null : count);
+        }
     }
 
     private ManagedSession require(String sessionId) {
@@ -228,9 +347,28 @@ public class SessionManager {
         private final List<AlertStream> subscribers = new CopyOnWriteArrayList<>();
         /** ruleId -> 最近一次推送的窗口序号 */
         private final Map<String, Long> lastAlertSeq = new HashMap<>();
+        /** 最近一次活动时间：创建/注入/订阅都会刷新，供空闲回收判断 */
+        private volatile Instant lastActivityAt;
 
         private ManagedSession(CallSession session) {
             this.current = session;
+            this.lastActivityAt = Instant.now();
+        }
+
+        private String tenantId() {
+            return current.tenantId().value();
+        }
+
+        private void touch() {
+            this.lastActivityAt = Instant.now();
+        }
+
+        private Duration idleFor(Instant now) {
+            return Duration.between(lastActivityAt, now);
+        }
+
+        private long idleSeconds(Instant now) {
+            return Math.max(0L, idleFor(now).toSeconds());
         }
 
         private CallSession current() {

@@ -52,6 +52,7 @@ class SessionManagerTest {
     private static VersionSelector versionSelector;
 
     private ViolationService violationService;
+    private GuardAgent guardAgent;
     private SessionManager manager;
 
     @BeforeAll
@@ -75,7 +76,7 @@ class SessionManagerTest {
             }
             return ids;
         });
-        GuardAgent guardAgent = new GuardAgent(ruleExecutionService, versionSelector,
+        guardAgent = new GuardAgent(ruleExecutionService, versionSelector,
                 new PassthroughGuardConfirmer(), GuardSettings.defaults(), Runnable::run);
         manager = new SessionManager(guardAgent, versionSelector, violationService, 3);
     }
@@ -302,5 +303,73 @@ class SessionManagerTest {
         public void error(Throwable cause) {
             // 测试不需要
         }
+    }
+
+    // ---------------------------------------------------------------- 容量上限（H-03）
+
+    private SessionManager limited(int maxSessions, int maxPerTenant, long idleTtlSeconds) {
+        return new SessionManager(guardAgent, versionSelector, violationService, 3,
+                maxSessions, maxPerTenant, idleTtlSeconds);
+    }
+
+    @Test
+    void rejectsWhenTenantQuotaReached() {
+        SessionManager capacity = limited(10, 1, 3600);
+        capacity.create("tenant-a", "case-1", "agent-1", null);
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> capacity.create("tenant-a", "case-2", "agent-1", null));
+
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, error.getStatusCode());
+        assertEquals(1, capacity.activeSessionCount());
+    }
+
+    @Test
+    void rejectsWhenGlobalCapacityReached() {
+        SessionManager capacity = limited(1, 10, 3600);
+        capacity.create("tenant-a", "case-1", "agent-1", null);
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> capacity.create("tenant-b", "case-2", "agent-1", null));
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, error.getStatusCode());
+        assertEquals(1, capacity.activeSessionCount());
+    }
+
+    @Test
+    void endReleasesTenantQuota() {
+        SessionManager capacity = limited(10, 1, 3600);
+        String first = capacity.create("tenant-a", "case-1", "agent-1", null).sessionId();
+        capacity.end(first, false);
+
+        // 结束后名额归还，可以再建
+        assertNotNull(capacity.create("tenant-a", "case-2", "agent-1", null).sessionId());
+    }
+
+    @Test
+    void idleSessionIsEvictedAndBecomesNotFound() throws InterruptedException {
+        SessionManager capacity = limited(10, 10, 1);
+        String sessionId = capacity.create("tenant-a", "case-1", "agent-1", null).sessionId();
+
+        Thread.sleep(1_100L);
+        capacity.evictIdleSessions();
+
+        assertEquals(0, capacity.activeSessionCount());
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> capacity.transcript(sessionId, Speaker.AGENT, THREAT));
+        assertEquals(HttpStatus.NOT_FOUND, error.getStatusCode());
+    }
+
+    @Test
+    void activityKeepsSessionAlive() throws InterruptedException {
+        SessionManager capacity = limited(10, 10, 2);
+        String sessionId = capacity.create("tenant-a", "case-1", "agent-1", null).sessionId();
+
+        Thread.sleep(1_100L);
+        capacity.transcript(sessionId, Speaker.AGENT, "您好，我是XX公司的。");
+        Thread.sleep(1_100L);
+        capacity.evictIdleSessions();
+
+        assertEquals(1, capacity.activeSessionCount(), "有活动就不应被回收");
     }
 }

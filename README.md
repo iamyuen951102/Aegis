@@ -196,12 +196,14 @@ PUT /api/v1/admin/limits
   "zone": "Asia/Shanghai", "failClosedOnError": true }
 ```
 
-> **鉴权说明**：当前未引入 Spring Security，上述接口**没有做角色隔离**
-> （质检员/法务/运营/项目经理的权限边界需由网关或 Security 配置实现）。
-> 接口把 `operator`（黑名单：请求体；阈值：`X-Operator` 头）写入审计记录。
-> 无 Redis 时黑名单接口返回 503，而不是假装保存成功。
+> **鉴权与租户边界**：
+> - 默认本地/演示/测试 `aegis.security.mode=off`（零配置可跑）；生产 profile **默认 `api-key`**（未配置密钥时 fail-closed）。
+> - 开启后除健康探针外的接口都要求 `X-Aegis-Api-Key`；管理端与 Actuator 额外要求 `ADMIN` 角色。
+> - 凭证自带租户范围，请求体/路径里的 `tenantId` 必须落在范围内，否则 403（不接受客户端声明作为授权依据）。
+> - `operator`（黑名单请求体 / 阈值 `X-Operator` 头）只作留痕辅助，**不是可信身份**；审计以服务端认证的调用方名称为准。
+> - 无 Redis 时黑名单接口返回 503，而不是假装保存成功。
 >
-> **持久化**：阈值落在 `precheck_limits_config`（启动时库优先于 yml，改完立即生效且跨重启保留）；
+> **持久化**：阈值落在 `precheck_limits_config`（启动时库优先于 yml，**事务提交后**立即生效且跨重启保留）；
 > 名单变更追加到 `blacklist_change_log`，可用于事后复盘。
 
 ### 会话管理
@@ -226,9 +228,10 @@ GET /api/v1/sessions/{sessionId}/stream
 POST /api/v1/sessions/{sessionId}/end   { "reason": "COMPLETED" }
 ```
 
-> 告警载荷**刻意不含通话原文**（前端日志/代理日志会留存），原文仅以脱敏片段落库，
-> 按 `violationId` 走审计查询。话术建议（Advisor Agent）为 P2 可选能力，当前未实现，
-> 因此**没有** `/api/v1/advisor/*` 接口。
+> 告警载荷**刻意不含通话原文**（前端日志/代理日志会留存），原文仅以脱敏片段落库。
+> 当前**没有**公开的违规/审计查询接口：`violationId` 只能由内部运维查库核对，
+> 文档不再把它描述成已提供的 API（审查项 M-08）。
+> 话术建议（Advisor Agent）为 P2 可选能力，当前未实现，因此**没有** `/api/v1/advisor/*` 接口。
 
 ---
 
@@ -340,11 +343,44 @@ public record Block(
 |------|------|------|
 | 事前闸门 P99 延迟 | < 50ms | 规则内存执行（Drools + 版本化 DRL），由 `aegis_precheck_duration_seconds` 直方图持续观测 |
 | 事中稽查响应时间 | < 500ms | AC 自动机初筛 < 1ms；LLM 二次确认异步、有超时与预算上限，降级时记 `outcome="degraded"` |
-| 频次限流 | P99 < 5ms | Redis Lua 单次往返（`INCR` + `EXPIRE` 原子），Redis 故障时 fail-open 并标记 `degraded` |
+| 频次限流 | P99 < 5ms | Redis Lua 单次往返（`INCR` + `EXPIRE` 原子）；存储故障时按 `aegis.limiter.precheck.fail-closed-on-error` 决定（**默认拦截**并标记 `degraded`） |
 | 黑名单查询 | P99 < 2ms | L1 Caffeine 命中为进程内查表；L2 为单次 Lua（三态） |
 | 单机并发会话 | > 100 | 会话级帧内串行（含 ≤3s LLM 调用），虚拟线程承载；上限 `aegis.session.max-sessions` |
 
 > 未做压测（无生产环境），上表是**设计目标 + 已实现的观测口径**，不是实测值。
+
+---
+
+## 🔐 安全与生产化
+
+本地/演示默认配置追求"零依赖可跑"（H2 文件库、`ddl-auto=update`、DEBUG 日志）。
+**不要把默认 profile 直接暴露到不可信网络**；生产请显式启用 `prod`：
+
+```bash
+export AEGIS_DB_URL='jdbc:mysql://db:3306/aegis?useSSL=false&serverTimezone=UTC'
+export AEGIS_DB_USER=aegis AEGIS_DB_PASSWORD='***'
+export AEGIS_ADMIN_API_KEY='***' AEGIS_AGENT_API_KEY='***' AEGIS_AGENT_TENANT=demo
+java -jar aegis-platform.jar --spring.profiles.active=prod
+```
+
+| 能力 | 本地/演示默认 | prod profile |
+| --- | --- | --- |
+| 数据库 | H2 文件库 | 外部 MySQL（`AEGIS_DB_*`） |
+| Schema | `ddl-auto=update` | `validate`（迁移用 Flyway/Liquibase） |
+| SQL/日志 | `show-sql=true`、`com.aegis=DEBUG` | 关闭 SQL、INFO |
+| 认证 | `aegis.security.mode=off` | `api-key`（`X-Aegis-Api-Key`） |
+| 管理端/Actuator | 无鉴权（仅本地） | 要求 `ADMIN` 角色，独立管理端口 |
+| 健康 | `/api/v1/health` 读 Actuator 聚合状态 | 同上 + readiness/liveness，明细不公开 |
+| Swagger | 开启 | 关闭 |
+
+会话资源有界：`aegis.session.max-sessions`、`max-sessions-per-tenant`、`idle-ttl-seconds`
+（超限 503/429，空闲由定时任务回收）。Outbox 采用"原子领取 + 租约"，
+实例崩溃后由下一轮回收重投；下游仍需按 `decisionId` 幂等。
+
+> **仍未完成（不粉饰）**：完整 IAM（OIDC/细粒度角色）、质检报告持久化、
+> 黑名单 Redis 与审计库的事务补偿、同号码冷却的 reservation/commit 拆分、
+> 公开的违规审计查询接口；多实例/故障注入/并发压测/渗透测试均**未执行**。
+> 详见 `doc/项目整体审查与改进建议.md` 的"整改状态"。
 
 ---
 

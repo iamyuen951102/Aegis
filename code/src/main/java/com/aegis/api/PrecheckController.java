@@ -5,6 +5,7 @@ import com.aegis.agent.gate.PrecheckService;
 import com.aegis.agent.gate.PrecheckCommand;
 import com.aegis.api.dto.PrecheckRequest;
 import com.aegis.api.dto.PrecheckResponse;
+import com.aegis.security.TenantAccessGuard;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -25,14 +26,18 @@ import org.springframework.web.bind.annotation.RestController;
 public class PrecheckController {
 
     private final PrecheckService precheckService;
+    private final TenantAccessGuard tenantAccessGuard;
 
-    public PrecheckController(PrecheckService precheckService) {
+    public PrecheckController(PrecheckService precheckService, TenantAccessGuard tenantAccessGuard) {
         this.precheckService = precheckService;
+        this.tenantAccessGuard = tenantAccessGuard;
     }
 
     @PostMapping("/precheck")
     @Operation(summary = "外呼前合规判定", description = "返回 PASS/BLOCK/WARN 与命中规则明细")
     public PrecheckResponse precheck(@Valid @RequestBody PrecheckRequest request) {
+        // 租户边界以服务端凭证为准：请求体 tenantId 必须落在凭证允许范围内（H-01）
+        tenantAccessGuard.verifyTenant(request.tenantId());
         PrecheckCommand command = new PrecheckCommand(
                 request.tenantId(),
                 request.caseId(),
@@ -41,7 +46,6 @@ public class PrecheckController {
                 // 让"字段缺失"在 400 阶段被拒，而不是被 Jackson 默认成 0
                 request.localHour().intValue(),
                 request.todayCallCount().intValue(),
-                request.inBlacklist(),
                 request.ruleVersion(),
                 request.debtorName(),
                 request.phone());

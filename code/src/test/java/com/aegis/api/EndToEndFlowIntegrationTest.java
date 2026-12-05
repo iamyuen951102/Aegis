@@ -60,8 +60,7 @@ class EndToEndFlowIntegrationTest {
                 "caseId", "C-E2E-CHAIN",
                 "agentId", "A-001",
                 "localHour", 10,
-                "todayCallCount", 0,
-                "inBlacklist", false));
+                "todayCallCount", 0));
         assertEquals("PASS", precheck.path("decision").asText(), "10 点、无命中应放行: " + precheck);
         String ruleVersion = precheck.path("ruleVersion").asText();
         String decisionId = precheck.path("decisionId").asText();
@@ -157,8 +156,7 @@ class EndToEndFlowIntegrationTest {
                 "caseId", "C-E2E-COMPLIANT",
                 "agentId", "A-002",
                 "localHour", 10,
-                "todayCallCount", 0,
-                "inBlacklist", false)).path("ruleVersion").asText();
+                "todayCallCount", 0)).path("ruleVersion").asText();
 
         JsonNode report = pollUntilFinished(post("/api/v1/audit", Map.of(
                 "tenantId", TENANT,

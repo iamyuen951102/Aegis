@@ -6,8 +6,6 @@ import com.aegis.rule.fact.PrecheckFact;
 import com.aegis.rule.fact.WindowFact;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import org.kie.api.KieBase;
 import org.kie.api.event.rule.AfterMatchFiredEvent;
 import org.kie.api.event.rule.DefaultAgendaEventListener;
@@ -19,17 +17,17 @@ import org.kie.api.runtime.StatelessKieSession;
  * 关键设计：
  * 1. **版本化**：调用方按会话固化的 ruleVersion 取对应 KieBase，保证整通会话判定口径一致
  *    （{@link #evaluate(String, Object)}）；不传版本时用目录默认版本。
- * 2. **线程安全**：StatelessKieSession 按版本缓存并共享；命中结果由 {@link HitCollector}
- *    按调用线程隔离收集（虚拟线程各持独立副本），无需加锁。
- * 3. **热更新安全**：缓存项记录构建它的 KieBase 身份；目录里同版本被替换后，
- *    下一次判定会自动重建会话，不会继续用旧规则。
+ * 2. **线程安全**：每次判定新建一个 StatelessKieSession，KieBase 本身是线程安全且
+ *    创建会话开销很小。**不共享会话**：Drools 的 KieSession/StatelessKieSession 不是
+ *    线程安全对象，跨线程复用会让监听器状态与命中结果串线（历史缺陷 M-01）。
+ *    命中结果由 {@link HitCollector} 按调用线程隔离收集，无需加锁。
+ * 3. **热更新安全**：每次判定都按当前目录取 KieBase，同版本被替换后下一次判定即生效。
  */
 public final class RuleExecutionService {
 
     private final RuleBaseCatalog catalog;
     private final RuleMetadataResolver resolver;
     private final HitCollector collector = new HitCollector();
-    private final ConcurrentMap<String, SessionHolder> sessions = new ConcurrentHashMap<>();
 
     /** 单版本便捷构造（测试与简单场景） */
     public RuleExecutionService(KieBase kieBase, RuleMetadataResolver resolver) {
@@ -42,7 +40,7 @@ public final class RuleExecutionService {
     }
 
     /**
-     * 启动预热：为目录中每个版本预建 StatelessKieSession 并跑一次"不命中"的判定
+     * 启动预热：为目录中每个版本预建会话并跑一次"不命中"的判定
      *
      * 实测：首次 evaluate 因 KieBase 运行时初始化会出现 60-70ms 尖峰，预热后热调用 <1ms。
      * 事前闸门预算 50ms，因此必须把尖峰挪到启动期。
@@ -50,7 +48,7 @@ public final class RuleExecutionService {
      */
     public void warmUp() {
         for (String version : catalog.versions()) {
-            evaluate(version, new PrecheckFact("warmup", "warmup", null, 12, 0, false));
+            evaluate(version, new PrecheckFact("warmup", "warmup", null, 12, 0));
             evaluate(version, new WindowFact("warmup", "", List.of(), 0L));
             evaluate(version, new AuditFact("warmup", null, null, 60, "COMPLETED"));
         }
@@ -82,32 +80,19 @@ public final class RuleExecutionService {
      */
     public List<RuleHit> evaluate(String ruleVersion, Object fact) {
         Objects.requireNonNull(fact, "fact cannot be null");
-        SessionHolder holder = sessionFor(ruleVersion);
+        KieBase kieBase = catalog.require(ruleVersion);
+        StatelessKieSession session = newSession(kieBase);
         try (HitCollector.Scope scope = collector.open()) {
-            holder.session().execute(fact);
+            session.execute(fact);
             return scope.hits();
         }
     }
 
     /**
-     * 解析版本对应的会话
-     *
-     * 语义说明（有意为之的"最终一致"）：catalog.require 与 compute 之间存在极小时间窗口，
-     * 若恰在此时发生同版本热替换，本次判定可能仍用旧 KieBase；下一次判定即刷新。
-     * 合规上可接受（同一次判定不会混用两套规则），也避免了为热更新引入全局锁。
+     * 每次判定独立会话：Drools 会话非线程安全，且会话创建绑定 KieBase 运行时，
+     * 开销远小于一次规则执行（预热已消除首次初始化尖峰）。
      */
-    private SessionHolder sessionFor(String ruleVersion) {
-        KieBase current = catalog.require(ruleVersion);
-        String key = ruleVersion.trim();
-        return sessions.compute(key, (version, existing) -> {
-            if (existing != null && existing.kieBase() == current) {
-                return existing;
-            }
-            return newSession(current);
-        });
-    }
-
-    private SessionHolder newSession(KieBase kieBase) {
+    private StatelessKieSession newSession(KieBase kieBase) {
         StatelessKieSession session = kieBase.newStatelessKieSession();
         session.addEventListener(new DefaultAgendaEventListener() {
             @Override
@@ -115,7 +100,7 @@ public final class RuleExecutionService {
                 collector.collect(resolver.toRuleHit(event.getMatch().getRule(), snippetOf(event)));
             }
         });
-        return new SessionHolder(kieBase, session);
+        return session;
     }
 
     /** 事中稽查可用 Fact 上的原话作为命中片段；事前/事后闸门无片段 */
@@ -126,9 +111,5 @@ public final class RuleExecutionService {
             }
         }
         return null;
-    }
-
-    /** 会话缓存项：KieBase 身份用于感知同版本热更新 */
-    private record SessionHolder(KieBase kieBase, StatelessKieSession session) {
     }
 }

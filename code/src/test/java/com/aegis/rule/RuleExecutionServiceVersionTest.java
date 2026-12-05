@@ -40,7 +40,7 @@ class RuleExecutionServiceVersionTest {
     }
 
     private static PrecheckFact fact(int hour) {
-        return new PrecheckFact("t", "c", "a", hour, 0, false);
+        return new PrecheckFact("t", "c", "a", hour, 0);
     }
 
     private static List<String> ids(List<RuleHit> hits) {

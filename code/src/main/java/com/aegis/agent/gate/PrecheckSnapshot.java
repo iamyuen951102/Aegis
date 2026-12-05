@@ -6,6 +6,7 @@ import com.aegis.infrastructure.ledger.SnapshotMasker;
  * 事前闸门输入快照（脱敏后落库，用于事后复现"当时给了什么输入"）
  *
  * agentId 为人员标识，落库前掩码；tenantId/caseId 是审计关联键，保留原值。
+ * 黑名单事实不在快照里：它由服务端缓存解析，属于运行态而非调用方输入。
  */
 public record PrecheckSnapshot(
         String tenantId,
@@ -13,7 +14,6 @@ public record PrecheckSnapshot(
         String agentIdMasked,
         int localHour,
         int todayCallCount,
-        boolean inBlacklist,
         String requestedRuleVersion
 ) {
 
@@ -24,7 +24,6 @@ public record PrecheckSnapshot(
                 SnapshotMasker.maskId(command.agentId()),
                 command.localHour(),
                 command.todayCallCount(),
-                command.inBlacklist(),
                 command.requestedRuleVersion());
     }
 }

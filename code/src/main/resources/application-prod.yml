@@ -1,0 +1,86 @@
+# ============================================================================
+# 生产 profile：显式激活 --spring.profiles.active=prod 后生效
+#
+# 与默认（demo/local）配置的差异：
+# - 外部数据库 + ddl-auto=validate（禁止运行时改 schema）
+# - 关闭 SQL 日志与全包 DEBUG
+# - Actuator 独立端口，health 不回显依赖明细
+# - 关闭 Swagger
+#
+# 默认配置里的 H2 文件库、ddl-auto=update、show-sql=true 只用于本地演示，
+# 不应作为生产默认值（审查项 M-06/M-07）。
+# ============================================================================
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: ${AEGIS_DB_URL:jdbc:mysql://localhost:3306/aegis?useSSL=false&serverTimezone=UTC&characterEncoding=utf8}
+    username: ${AEGIS_DB_USER:aegis}
+    password: ${AEGIS_DB_PASSWORD:}
+
+  jpa:
+    hibernate:
+      # 生产必须用显式迁移（Flyway/Liquibase）管理 schema；validate 只校验实体与表结构一致
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+        format_sql: false
+
+  data:
+    redis:
+      host: ${AEGIS_REDIS_HOST:localhost}
+      port: ${AEGIS_REDIS_PORT:6379}
+      password: ${AEGIS_REDIS_PASSWORD:}
+
+server:
+  port: ${AEGIS_SERVER_PORT:8080}
+
+management:
+  server:
+    # 管理端点独立端口：不要把 actuator 暴露在业务端口上
+    port: ${AEGIS_MANAGEMENT_PORT:8081}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      # 不向未授权调用方回显数据库/Redis 等依赖明细
+      show-details: never
+      probes:
+        enabled: true
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+logging:
+  level:
+    root: INFO
+    com.aegis: INFO
+
+aegis:
+  # 生产必须开启认证（见 SecurityConfig / 审查项 H-01）
+  security:
+    mode: ${AEGIS_SECURITY_MODE:api-key}
+    # 密钥只从环境变量注入；未配置时所有受保护接口返回 401（fail-closed）
+    api-keys:
+      - name: admin
+        key: "${AEGIS_ADMIN_API_KEY:}"
+        role: ADMIN
+        tenants: ["*"]
+      - name: agent
+        key: "${AEGIS_AGENT_API_KEY:}"
+        role: AGENT
+        # 单租户默认；多租户部署时按环境变量列出租户，不要轻易用 "*"
+        tenants: ["${AEGIS_AGENT_TENANT:demo}"]
+  outbox:
+    lease-seconds: 60
+  session:
+    # 生产按容量规划设置；默认值只是兜底
+    max-sessions: ${AEGIS_MAX_SESSIONS:5000}
+    max-sessions-per-tenant: ${AEGIS_MAX_SESSIONS_PER_TENANT:1000}
+    idle-ttl-seconds: ${AEGIS_SESSION_IDLE_TTL_SECONDS:1800}

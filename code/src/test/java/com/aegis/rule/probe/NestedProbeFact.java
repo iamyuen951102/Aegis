@@ -22,7 +22,7 @@ public record NestedProbeFact(boolean trigger) {
     @Override
     public boolean trigger() {
         if (trigger && ENTERED.compareAndSet(false, true)) {
-            nestedTarget.evaluate(new PrecheckFact("t-nested", "c-nested", "a", 22, 0, false));
+            nestedTarget.evaluate(new PrecheckFact("t-nested", "c-nested", "a", 22, 0));
         }
         return trigger;
     }

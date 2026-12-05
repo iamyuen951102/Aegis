@@ -8,6 +8,7 @@ import com.aegis.infrastructure.ledger.DecisionOutboxEntity;
 import com.aegis.infrastructure.ledger.DecisionOutboxRepository;
 import com.aegis.infrastructure.ledger.OutboxStatus;
 import java.time.Instant;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -98,5 +99,49 @@ class OutboxDispatcherTest {
 
         assertEquals(0, dispatcher.dispatchPending());
         assertEquals(OutboxStatus.NEW, repository.findById(record.getId()).orElseThrow().getStatus());
+    }
+
+    // ---------------------------------------------------------------- 领取/租约（H-06）
+
+    @Test
+    void claimIsExclusiveAcrossInstances() {
+        DecisionOutboxEntity record = persist("01FFFFFFFFFFFFFFFFFFFFFFFF");
+        Instant leaseUntil = Instant.now().plusSeconds(60);
+
+        assertEquals(1, repository.claim(record.getId(), "instance-a",
+                OutboxStatus.PROCESSING, OutboxStatus.NEW, leaseUntil));
+        assertEquals(0, repository.claim(record.getId(), "instance-b",
+                OutboxStatus.PROCESSING, OutboxStatus.NEW, leaseUntil),
+                "已被领取的记录不能再被第二个实例领走");
+    }
+
+    @Test
+    void claimedRecordIsNotRedeliveredByAnotherDispatcher() {
+        DecisionOutboxEntity record = persist("01GGGGGGGGGGGGGGGGGGGGGGGG");
+        // 模拟另一个实例已领取且租约未过期
+        record.markProcessing("instance-a", Instant.now().plusSeconds(60));
+        repository.save(record);
+
+        AtomicInteger calls = new AtomicInteger();
+        OutboxDispatcher dispatcher = new OutboxDispatcher(repository,
+                (id, payload) -> calls.incrementAndGet(), 50, 5);
+        assertEquals(0, dispatcher.dispatchPending());
+        assertEquals(0, calls.get(), "租约未过期的记录不应被重复投递");
+    }
+
+    @Test
+    void expiredLeaseIsReclaimedAndDeliveredOnce() {
+        DecisionOutboxEntity record = persist("01HHHHHHHHHHHHHHHHHHHHHHHH");
+        // 模拟实例崩溃：状态停在 PROCESSING，租约已过期
+        record.markProcessing("dead-instance", Instant.now().minusSeconds(30));
+        repository.save(record);
+
+        AtomicInteger calls = new AtomicInteger();
+        OutboxDispatcher dispatcher = new OutboxDispatcher(repository,
+                (id, payload) -> calls.incrementAndGet(), 50, 5);
+
+        assertEquals(1, dispatcher.dispatchPending());
+        assertEquals(1, calls.get());
+        assertEquals(OutboxStatus.SENT, repository.findById(record.getId()).orElseThrow().getStatus());
     }
 }

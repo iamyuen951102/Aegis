@@ -5,6 +5,7 @@ import com.aegis.api.dto.BlacklistView;
 import com.aegis.infrastructure.admin.BlacklistChangeLogEntity;
 import com.aegis.infrastructure.admin.BlacklistChangeLogRepository;
 import com.aegis.infrastructure.cache.BlacklistCache;
+import com.aegis.security.TenantAccessGuard;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -27,9 +28,9 @@ import org.springframework.web.server.ResponseStatusException;
  *
  * 实时生效：写入后立即失效该租户的 L1 缓存，下一次事前判定即按新名单执行。
  *
- * 授权说明：当前**没有**做鉴权（项目未引入 Spring Security），角色控制应由网关或
- * 后续的 Security 配置完成；本接口只记录 operator 到日志，便于事后审计。
- * 这一点在 README 与实施日志中已明确标注，不假装是"已鉴权"接口。
+ * 授权说明：本接口要求 ADMIN 角色（见 SecurityConfig），并校验凭证的租户范围
+ * （TenantAccessGuard）。operator 字段仍会被记录，但它**不是**可信身份，
+ * 审计以服务端认证的调用方名称为准（H-01）。
  */
 @RestController
 @RequestMapping("/api/v1/admin/blacklist")
@@ -40,17 +41,21 @@ public class BlacklistAdminController {
 
     private final ObjectProvider<BlacklistCache> cacheProvider;
     private final BlacklistChangeLogRepository changeLog;
+    private final TenantAccessGuard tenantAccessGuard;
 
     public BlacklistAdminController(ObjectProvider<BlacklistCache> cacheProvider,
-                                    BlacklistChangeLogRepository changeLog) {
+                                    BlacklistChangeLogRepository changeLog,
+                                    TenantAccessGuard tenantAccessGuard) {
         this.cacheProvider = cacheProvider;
         this.changeLog = changeLog;
+        this.tenantAccessGuard = tenantAccessGuard;
     }
 
     @PostMapping("/{tenantId}")
     @Operation(summary = "增量加入名单")
     public BlacklistView add(@PathVariable String tenantId,
                              @Valid @RequestBody BlacklistMutationRequest request) {
+        tenantAccessGuard.verifyTenant(tenantId);
         BlacklistCache cache = requireCache();
         cache.add(tenantId, request.subjects());
         record(tenantId, request, BlacklistChangeLogEntity.Action.ADD);
@@ -63,6 +68,7 @@ public class BlacklistAdminController {
     @Operation(summary = "从名单移除")
     public BlacklistView remove(@PathVariable String tenantId,
                                 @Valid @RequestBody BlacklistMutationRequest request) {
+        tenantAccessGuard.verifyTenant(tenantId);
         BlacklistCache cache = requireCache();
         cache.remove(tenantId, request.subjects());
         record(tenantId, request, BlacklistChangeLogEntity.Action.REMOVE);
@@ -74,6 +80,7 @@ public class BlacklistAdminController {
     @GetMapping("/{tenantId}")
     @Operation(summary = "查看当前名单")
     public BlacklistView list(@PathVariable String tenantId) {
+        tenantAccessGuard.verifyTenant(tenantId);
         return view(requireCache(), tenantId);
     }
 

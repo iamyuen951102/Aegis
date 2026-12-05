@@ -8,6 +8,7 @@ import com.aegis.api.dto.TranscriptResponse;
 import com.aegis.api.stream.SseAlertStream;
 import com.aegis.domain.model.Speaker;
 import com.aegis.infrastructure.session.SessionManager;
+import com.aegis.security.TenantAccessGuard;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -42,15 +43,18 @@ public class SessionController {
     private static final long SSE_TIMEOUT_MS = 30 * 60 * 1000L;
 
     private final SessionManager sessionManager;
+    private final TenantAccessGuard tenantAccessGuard;
 
-    public SessionController(SessionManager sessionManager) {
+    public SessionController(SessionManager sessionManager, TenantAccessGuard tenantAccessGuard) {
         this.sessionManager = sessionManager;
+        this.tenantAccessGuard = tenantAccessGuard;
     }
 
     @PostMapping
     @Operation(summary = "创建会话", description = "创建时固化规则版本，返回 sessionId")
     public org.springframework.http.ResponseEntity<CreateSessionResponse> create(
             @Valid @RequestBody CreateSessionRequest request) {
+        tenantAccessGuard.verifyTenant(request.tenantId());
         SessionManager.CreatedSession created = sessionManager.create(
                 request.tenantId(), request.caseId(), request.agentId(), request.ruleVersion());
         return org.springframework.http.ResponseEntity.status(HttpStatus.CREATED)
@@ -62,6 +66,7 @@ public class SessionController {
     public TranscriptResponse transcript(
             @PathVariable String sessionId,
             @Valid @RequestBody TranscriptRequest request) {
+        tenantAccessGuard.verifyTenant(sessionManager.tenantOf(sessionId));
         Speaker speaker = request.speaker() == null ? Speaker.UNKNOWN : request.speaker();
         SessionManager.TranscriptOutcome outcome =
                 sessionManager.transcript(sessionId, speaker, request.text());
@@ -78,6 +83,7 @@ public class SessionController {
             value = "/{sessionId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @Operation(summary = "订阅告警（SSE）", description = "事件名 alert，data 为 AlertEvent JSON")
     public SseEmitter stream(@PathVariable String sessionId) {
+        tenantAccessGuard.verifyTenant(sessionManager.tenantOf(sessionId));
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
         SseAlertStream stream = new SseAlertStream(emitter);
         // 未知会话直接 404：放在创建 emitter 之后，避免为不存在的会话占用异步资源
@@ -104,6 +110,7 @@ public class SessionController {
     public EndSessionResponse end(
             @PathVariable String sessionId,
             @org.springframework.web.bind.annotation.RequestParam(defaultValue = "false") boolean aborted) {
+        tenantAccessGuard.verifyTenant(sessionManager.tenantOf(sessionId));
         return EndSessionResponse.from(sessionManager.end(sessionId, aborted));
     }
 }

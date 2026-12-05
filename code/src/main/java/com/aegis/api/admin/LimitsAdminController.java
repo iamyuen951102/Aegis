@@ -19,8 +19,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 频次阈值管理（实时生效，无需重启）
  *
- * 修改的是内存中的 {@link PrecheckLimitsHolder}；下一次事前判定就用新阈值。
- * 重启会回落到 application.yml 的默认值（持久化列在遗留）。
+ * 修改会先落库，事务提交后更新全应用唯一的 {@link PrecheckLimitsHolder}；
+ * 下一次事前判定即用新阈值。管理端接口要求 ADMIN 角色（SecurityConfig）。
  */
 @RestController
 @RequestMapping("/api/v1/admin/limits")

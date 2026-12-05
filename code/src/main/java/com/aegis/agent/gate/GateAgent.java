@@ -22,7 +22,10 @@ import org.springframework.stereotype.Component;
  * 2. 租户灰度路由结果
  * 3. {@code aegis.rule-engine.version}（全量默认版本）
  *
+ * 显式版本只能复述服务端当前版本或白名单版本，其它已注册版本拒绝（H-04）。
  * 未知版本不会回退默认版本，而是直接失败（见 RuleBaseCatalog#require），避免静默换口径。
+ *
+ * 黑名单三态由调用方（PrecheckService）从服务端缓存取，命令里没有"调用方自报黑名单"字段（H-05）。
  */
 @Component
 public class GateAgent {
@@ -45,12 +48,6 @@ public class GateAgent {
             String activeVersion,
             String grayVersion) {
         this(ruleExecutionService, new VersionSelector(grayRouter, activeVersion, grayVersion));
-    }
-
-    public GateDecision precheck(PrecheckCommand command) {
-        return precheck(command, command.inBlacklist()
-                ? BlacklistState.BLOCKED
-                : BlacklistState.CLEAR);
     }
 
     /**
@@ -78,7 +75,6 @@ public class GateAgent {
                 command.agentId(),
                 command.localHour(),
                 command.todayCallCount(),
-                command.inBlacklist(),
                 blacklistState,
                 frequencyExceeded);
 

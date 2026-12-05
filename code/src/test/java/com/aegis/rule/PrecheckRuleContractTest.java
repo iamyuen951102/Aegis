@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.aegis.domain.decision.Action;
 import com.aegis.domain.decision.RuleHit;
 import com.aegis.domain.decision.Severity;
+import com.aegis.infrastructure.cache.BlacklistState;
 import com.aegis.rule.fact.PrecheckFact;
 import java.util.ArrayList;
 import java.util.List;
@@ -33,13 +34,12 @@ class PrecheckRuleContractTest {
         service = new RuleExecutionService(kieBase, new RuleMetadataResolver());
     }
 
-    private static PrecheckFact fact(int localHour, int todayCallCount, boolean inBlacklist) {
-        return new PrecheckFact("demo", "case-1", "agent-1", localHour, todayCallCount, inBlacklist);
+    private static PrecheckFact fact(int localHour, int todayCallCount) {
+        return new PrecheckFact("demo", "case-1", "agent-1", localHour, todayCallCount);
     }
 
-    private static PrecheckFact fact(int localHour, int todayCallCount, com.aegis.infrastructure.cache.BlacklistState state) {
-        return new PrecheckFact("demo", "case-1", "agent-1", localHour, todayCallCount,
-                state == com.aegis.infrastructure.cache.BlacklistState.BLOCKED, state);
+    private static PrecheckFact fact(int localHour, int todayCallCount, BlacklistState state) {
+        return new PrecheckFact("demo", "case-1", "agent-1", localHour, todayCallCount, state);
     }
 
     private static List<String> ids(List<RuleHit> hits) {
@@ -63,33 +63,33 @@ class PrecheckRuleContractTest {
     @Test
     void pc001BlocksOutsideAllowedWindow() {
         // 合规口径（已确认）：允许 8:00-20:59，21:00 起禁止
-        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(0, 0, false))));
-        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(1, 0, false))));
-        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(7, 0, false))));
-        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(21, 0, false))));
-        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(22, 0, false))));
-        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(23, 0, false))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(0, 0))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(1, 0))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(7, 0))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(21, 0))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(22, 0))));
+        assertEquals(List.of("PC-001"), ids(service.evaluate(fact(23, 0))));
     }
 
     @Test
     void pc001AllowsWindowUpTo2059() {
         // 8 点起放行；20 点仍放行；21 点整点即拦截
-        assertTrue(service.evaluate(fact(8, 0, false)).isEmpty());
-        assertTrue(service.evaluate(fact(12, 0, false)).isEmpty());
-        assertTrue(service.evaluate(fact(20, 0, false)).isEmpty());
-        assertFalse(service.evaluate(fact(21, 0, false)).isEmpty());
+        assertTrue(service.evaluate(fact(8, 0)).isEmpty());
+        assertTrue(service.evaluate(fact(12, 0)).isEmpty());
+        assertTrue(service.evaluate(fact(20, 0)).isEmpty());
+        assertFalse(service.evaluate(fact(21, 0)).isEmpty());
     }
 
     @Test
     void pc002BlocksAtThirdCall() {
-        assertEquals(List.of("PC-002"), ids(service.evaluate(fact(12, 3, false))));
-        assertTrue(service.evaluate(fact(12, 2, false)).isEmpty());
+        assertEquals(List.of("PC-002"), ids(service.evaluate(fact(12, 3))));
+        assertTrue(service.evaluate(fact(12, 2)).isEmpty());
     }
 
     @Test
     void pc003BlocksBlacklisted() {
-        assertEquals(List.of("PC-003"), ids(service.evaluate(fact(12, 0, true))));
-        assertTrue(service.evaluate(fact(12, 0, false)).isEmpty());
+        assertEquals(List.of("PC-003"), ids(service.evaluate(fact(12, 0, BlacklistState.BLOCKED))));
+        assertTrue(service.evaluate(fact(12, 0)).isEmpty());
     }
 
     @Test
@@ -114,7 +114,7 @@ class PrecheckRuleContractTest {
     @Test
     void pc005BlocksWhenServerSideFrequencyExceeded() {
         // 服务端计数超限：即使调用方自报 todayCallCount=0 也必须拦
-        PrecheckFact fact = new PrecheckFact("demo", "case-1", "agent-1", 10, 0, false,
+        PrecheckFact fact = new PrecheckFact("demo", "case-1", "agent-1", 10, 0,
                 com.aegis.infrastructure.cache.BlacklistState.CLEAR, true);
 
         List<RuleHit> hits = service.evaluate(fact);
@@ -125,7 +125,7 @@ class PrecheckRuleContractTest {
 
     @Test
     void multipleRulesFireTogether() {
-        List<RuleHit> hits = service.evaluate(fact(23, 5, true));
+        List<RuleHit> hits = service.evaluate(fact(23, 5, com.aegis.infrastructure.cache.BlacklistState.BLOCKED));
 
         assertEquals(List.of("PC-001", "PC-002", "PC-003"), ids(hits));
         assertTrue(hits.stream().allMatch(hit -> hit.severity() == Severity.BLOCK));
@@ -133,7 +133,7 @@ class PrecheckRuleContractTest {
 
     @Test
     void hitCarriesAuditMetadata() {
-        RuleHit hit = service.evaluate(fact(22, 0, false)).get(0);
+        RuleHit hit = service.evaluate(fact(22, 0)).get(0);
 
         assertEquals("PC-001", hit.ruleId());
         assertEquals(Severity.BLOCK, hit.severity());
@@ -144,7 +144,7 @@ class PrecheckRuleContractTest {
 
     @Test
     void ruleWithoutLegalBasisIsAccepted() {
-        RuleHit hit = service.evaluate(fact(12, 0, true)).get(0);
+        RuleHit hit = service.evaluate(fact(12, 0, BlacklistState.BLOCKED)).get(0);
 
         assertEquals("PC-003", hit.ruleId());
         assertEquals(null, hit.legalBasis());
@@ -153,7 +153,7 @@ class PrecheckRuleContractTest {
     @Test
     void singleEvaluationStaysWithinGateLatencyBudget() {
         // aegis.agent.gate.max-latency-ms = 50
-        PrecheckFact fact = fact(23, 5, true);
+        PrecheckFact fact = fact(23, 5, com.aegis.infrastructure.cache.BlacklistState.BLOCKED);
         for (int i = 0; i < 100; i++) {
             service.evaluate(fact);
         }
@@ -181,7 +181,7 @@ class PrecheckRuleContractTest {
                 futures.add(pool.submit(() -> {
                     for (int i = 0; i < perWorker; i++) {
                         try {
-                            List<String> hitIds = ids(service.evaluate(fact(23, 5, true)));
+                            List<String> hitIds = ids(service.evaluate(fact(23, 5, com.aegis.infrastructure.cache.BlacklistState.BLOCKED)));
                             if (!hitIds.equals(List.of("PC-001", "PC-002", "PC-003"))) {
                                 failures.add("unexpected hits: " + hitIds);
                             }
@@ -209,7 +209,7 @@ class PrecheckRuleContractTest {
     @Test
     void emptyContextStyleFactStillEvaluates() {
         // 不含任何阻断条件时应完全放行
-        assertTrue(service.evaluate(fact(9, 0, false)).isEmpty());
-        assertFalse(service.evaluate(fact(9, 0, false)).stream().findAny().isPresent());
+        assertTrue(service.evaluate(fact(9, 0)).isEmpty());
+        assertFalse(service.evaluate(fact(9, 0)).stream().findAny().isPresent());
     }
 }

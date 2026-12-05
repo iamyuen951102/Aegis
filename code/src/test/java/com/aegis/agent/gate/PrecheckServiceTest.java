@@ -35,7 +35,7 @@ class PrecheckServiceTest {
     }
 
     private static PrecheckCommand command() {
-        return new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, false, null);
+        return new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, null);
     }
 
     @SuppressWarnings("unchecked")
@@ -141,7 +141,7 @@ class PrecheckServiceTest {
 
         PrecheckService service = service(provider(cache));
         // 一个债务人多个案件/号码：任一维度命中即拦
-        service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, false, null,
+        service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, null,
                 "张三", "13800000000"));
 
         ArgumentCaptor<BlacklistState> captor = ArgumentCaptor.forClass(BlacklistState.class);
@@ -159,7 +159,7 @@ class PrecheckServiceTest {
         when(cache.lookup("demo", "name:张三")).thenReturn(BlacklistState.UNKNOWN);
 
         PrecheckService service = service(provider(cache));
-        service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, false, null,
+        service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, null,
                 "张三", null));
 
         ArgumentCaptor<BlacklistState> captor = ArgumentCaptor.forClass(BlacklistState.class);
@@ -216,7 +216,7 @@ class PrecheckServiceTest {
                 com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(null), noLimiter(),
                 new CooldownProvider(cooldown), LIMITS);
 
-        service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, false, null,
+        service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, null,
                 "张三", "13800000000"));
         verify(gateAgent).precheck(any(PrecheckCommand.class), any(), org.mockito.ArgumentMatchers.eq(true));
         verify(cooldown).allow(org.mockito.ArgumentMatchers.eq("demo"),
@@ -239,7 +239,7 @@ class PrecheckServiceTest {
                 com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(null),
                 limiterProvider(limiter), null, LIMITS);
 
-        service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, false, null, null, null));
+        service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, null, null, null));
         verify(gateAgent).precheck(any(PrecheckCommand.class), any(), org.mockito.ArgumentMatchers.eq(true));
     }
 

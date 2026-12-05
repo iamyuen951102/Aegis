@@ -22,7 +22,7 @@ class PrecheckApiTest {
 
     private static final String BLOCK_BODY = """
             {"tenantId":"demo","caseId":"case-1","agentId":"agent-1",
-             "localHour":22,"todayCallCount":0,"inBlacklist":false}
+             "localHour":22,"todayCallCount":0}
             """;
 
     @Autowired
@@ -46,7 +46,7 @@ class PrecheckApiTest {
     void passesInsideWindow() throws Exception {
         String body = """
                 {"tenantId":"demo","caseId":"case-1","localHour":12,
-                 "todayCallCount":0,"inBlacklist":false}
+                 "todayCallCount":0}
                 """;
 
         mockMvc.perform(post("/api/v1/precheck")
@@ -61,7 +61,7 @@ class PrecheckApiTest {
     void rejectsInvalidHourWithFieldDetails() throws Exception {
         String body = """
                 {"tenantId":"demo","caseId":"case-1","localHour":99,
-                 "todayCallCount":0,"inBlacklist":false}
+                 "todayCallCount":0}
                 """;
 
         mockMvc.perform(post("/api/v1/precheck")
@@ -76,7 +76,7 @@ class PrecheckApiTest {
     void rejectsBlankTenant() throws Exception {
         String body = """
                 {"tenantId":"  ","caseId":"case-1","localHour":12,
-                 "todayCallCount":0,"inBlacklist":false}
+                 "todayCallCount":0}
                 """;
 
         mockMvc.perform(post("/api/v1/precheck")
@@ -90,7 +90,7 @@ class PrecheckApiTest {
     void rejectsMissingRequiredNumbers() throws Exception {
         // 缺 localHour/todayCallCount 必须 400，不能被 Jackson 默认成 0 后放行
         String body = """
-                {"tenantId":"demo","caseId":"case-1","inBlacklist":false}
+                {"tenantId":"demo","caseId":"case-1"}
                 """;
 
         mockMvc.perform(post("/api/v1/precheck")
@@ -132,7 +132,7 @@ class PrecheckApiTest {
     void unknownRuleVersionReturns422() throws Exception {
         String body = """
                 {"tenantId":"demo","caseId":"case-1","localHour":22,
-                 "todayCallCount":0,"inBlacklist":false,"ruleVersion":"9.9.9"}
+                 "todayCallCount":0,"ruleVersion":"9.9.9"}
                 """;
 
         mockMvc.perform(post("/api/v1/precheck")
@@ -140,5 +140,20 @@ class PrecheckApiTest {
                         .content(body))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code").value("RULE_STATE_INVALID"));
+    }
+
+    @Test
+    void clientSuppliedBlacklistFlagIsIgnored() throws Exception {
+        // H-05：调用方自报 inBlacklist 不再进入判定，黑名单只能来自服务端缓存
+        String body = """
+                {"tenantId":"demo","caseId":"case-1","localHour":12,
+                 "todayCallCount":0,"inBlacklist":true}
+                """;
+
+        mockMvc.perform(post("/api/v1/precheck")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.decision").value("PASS"));
     }
 }

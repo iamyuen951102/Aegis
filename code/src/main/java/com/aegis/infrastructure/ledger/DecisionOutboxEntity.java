@@ -20,7 +20,8 @@ import java.time.Instant;
  */
 @Entity
 @Table(name = "decision_outbox", indexes = {
-        @Index(name = "idx_outbox_status", columnList = "status,next_retry_at")
+        @Index(name = "idx_outbox_status", columnList = "status,next_retry_at"),
+        @Index(name = "idx_outbox_lease", columnList = "status,lease_until")
 })
 public class DecisionOutboxEntity {
 
@@ -54,6 +55,14 @@ public class DecisionOutboxEntity {
     @Column(name = "last_error", length = 512)
     private String lastError;
 
+    /** 领取实例标识（排障用，不参与业务） */
+    @Column(name = "lease_owner", length = 64)
+    private String leaseOwner;
+
+    /** 租约到期时间：过期后其它实例可回收重投（进程崩溃的自愈路径） */
+    @Column(name = "lease_until")
+    private Instant leaseUntil;
+
     protected DecisionOutboxEntity() {
         // JPA
     }
@@ -71,6 +80,15 @@ public class DecisionOutboxEntity {
         this.sentAt = now;
         this.lastError = null;
         this.nextRetryAt = null;
+        this.leaseOwner = null;
+        this.leaseUntil = null;
+    }
+
+    /** 领取成功后的内存状态同步（数据库端由原子 UPDATE 完成） */
+    public void markProcessing(String owner, Instant leaseUntil) {
+        this.status = OutboxStatus.PROCESSING;
+        this.leaseOwner = owner;
+        this.leaseUntil = leaseUntil;
     }
 
     /**
@@ -79,6 +97,8 @@ public class DecisionOutboxEntity {
     public void markFailed(String error, int maxRetries, Instant nextAttemptAt) {
         this.retryCount = retryCount + 1;
         this.lastError = error == null ? null : error.substring(0, Math.min(error.length(), 512));
+        this.leaseOwner = null;
+        this.leaseUntil = null;
         if (this.retryCount >= maxRetries) {
             this.status = OutboxStatus.FAILED;
             this.nextRetryAt = null;
@@ -122,5 +142,13 @@ public class DecisionOutboxEntity {
 
     public String getLastError() {
         return lastError;
+    }
+
+    public String getLeaseOwner() {
+        return leaseOwner;
+    }
+
+    public Instant getLeaseUntil() {
+        return leaseUntil;
     }
 }

@@ -59,6 +59,12 @@
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
 
+        <!-- API Key 认证（无状态；关闭表单登录/CSRF）。生产建议前置网关/OIDC 再叠加此层 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security</artifactId>
+        </dependency>
+
         <!-- ========== Database ========== -->
         <dependency>
             <groupId>com.h2database</groupId>

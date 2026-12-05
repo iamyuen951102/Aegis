@@ -94,7 +94,7 @@ class RuleExecutionServiceNestingTest {
         assertThrows(RuntimeException.class, () -> service.evaluate(new BoomProbeFact(true)));
 
         // 作用域必须已恢复/清理：下一次调用结果正常且不残留 PROBE-BOOM
-        List<String> nextIds = ids(service.evaluate(new PrecheckFact("t", "c", "a", 22, 0, false)));
+        List<String> nextIds = ids(service.evaluate(new PrecheckFact("t", "c", "a", 22, 0)));
         assertEquals(List.of("PROBE-PC001"), nextIds);
     }
 
@@ -103,7 +103,7 @@ class RuleExecutionServiceNestingTest {
         for (int i = 0; i < 3; i++) {
             assertThrows(RuntimeException.class, () -> service.evaluate(new BoomProbeFact(true)));
             assertEquals(List.of("PROBE-PC001"),
-                    ids(service.evaluate(new PrecheckFact("t", "c", "a", 22, 0, false))));
+                    ids(service.evaluate(new PrecheckFact("t", "c", "a", 22, 0))));
         }
     }
 

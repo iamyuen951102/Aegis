@@ -112,7 +112,7 @@ public class GuardAgent {
 
         String snapshot = frame.snapshot();
         long windowSeq = frame.appendSeq();
-        String ruleVersion = versionSelector.select(command.tenantId(), command.requestedRuleVersion());
+        String ruleVersion = versionSelector.selectTrusted(command.tenantId(), command.requestedRuleVersion());
 
         List<RuleHit> hits = ruleExecutionService.evaluate(ruleVersion,
                 new WindowFact(command.sessionId(), snapshot, frame.sentences(), windowSeq));

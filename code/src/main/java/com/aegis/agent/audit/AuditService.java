@@ -106,7 +106,7 @@ public class AuditService {
                     "too many sessions in one batch: " + request.sessions().size() + " > " + maxSessions);
         }
         String jobId = UlidCreator.getUlid().toString();
-        String ruleVersion = versionSelector.select(request.tenantId(), request.ruleVersion());
+        String ruleVersion = versionSelector.selectTrusted(request.tenantId(), request.ruleVersion());
         // 未知版本必须在提交时暴露（IllegalStateException -> 422），
         // 否则会变成"每一通会话都质检失败"，把配置错误伪装成数据质量问题
         ruleExecutionService.requireVersion(ruleVersion);

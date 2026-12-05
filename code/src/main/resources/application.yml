@@ -61,6 +61,19 @@ management:
 
 # 应用配置
 aegis:
+  # API 认证（H-01）：默认 off（本地/演示/测试）；生产 profile 设为 api-key
+  security:
+    mode: ${AEGIS_SECURITY_MODE:off}
+    # key 只从环境变量注入，不写进仓库。示例：
+    # api-keys:
+    #   - name: demo-admin
+    #     key: ${AEGIS_ADMIN_API_KEY:}
+    #     role: ADMIN
+    #     tenants: ["*"]
+    #   - name: demo-agent
+    #     key: ${AEGIS_AGENT_API_KEY:}
+    #     role: AGENT
+    #     tenants: ["demo"]
   # 规则引擎配置
   rule-engine:
     # DRL 为唯一作者格式；启动时全量编译，失败即启动失败
@@ -73,6 +86,10 @@ aegis:
     # cache-* 为多版本 KieBase / 热更新预留（P2 后半段启用）
     cache-enabled: true
     cache-ttl-minutes: 10
+    # 允许调用方在业务请求里显式指定的版本白名单（逗号分隔）。
+    # 为空时只允许复述服务端当前版本（默认版/本租户灰度版），其它已注册旧版本一律 400。
+    # 仅在受控回放/对比场景才把特定版本加进来。
+    client-selectable-versions: ""
 
   # 决策留痕（技术方案 §4.2）
   ledger:
@@ -112,7 +129,19 @@ aegis:
     poll-interval-ms: 5000
     batch-size: 50
     max-retries: 5
+    # 领取租约（秒）：投递中的记录租约到期前其它实例不会重复发送；
+    # 实例崩溃后由下一轮调度回收。必须大于单次投递的最长耗时。
+    lease-seconds: 60
     publisher: logging   # 预留 kafka/rocketmq 实现切换点
+
+  # 会话资源上限（防止"只创建不结束"造成内存耗尽）
+  session:
+    max-sessions: 5000
+    max-sessions-per-tenant: 1000
+    # 空闲会话回收：超过该时长无 transcript/订阅活动即回收（正常路径仍靠显式 end）
+    idle-ttl-seconds: 3600
+    cleanup-enabled: true
+    cleanup-interval-ms: 60000
 
   # Agent配置
   agent:
@@ -173,6 +202,11 @@ logging:
     com.aegis: DEBUG
   pattern:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
+
+# 构建元数据：健康检查版本号从 Maven 项目版本注入，避免与 pom 漂移
+info:
+  app:
+    version: '@project.version@'
 
 # Swagger配置
 springdoc:

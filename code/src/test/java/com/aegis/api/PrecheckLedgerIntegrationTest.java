@@ -43,7 +43,7 @@ class PrecheckLedgerIntegrationTest {
     void blockedPrecheckIsLedgeredWithOutboxEvent() throws Exception {
         String body = """
                 {"tenantId":"demo","caseId":"case-ledger","agentId":"agent-12345",
-                 "localHour":22,"todayCallCount":0,"inBlacklist":false}
+                 "localHour":22,"todayCallCount":0}
                 """;
 
         String response = mockMvc.perform(post("/api/v1/precheck")
@@ -74,7 +74,7 @@ class PrecheckLedgerIntegrationTest {
     void passedPrecheckIsAlsoLedgered() throws Exception {
         String body = """
                 {"tenantId":"demo","caseId":"case-pass","localHour":12,
-                 "todayCallCount":0,"inBlacklist":false}
+                 "todayCallCount":0}
                 """;
 
         String response = mockMvc.perform(post("/api/v1/precheck")

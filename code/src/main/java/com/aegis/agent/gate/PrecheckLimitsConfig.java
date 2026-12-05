@@ -35,14 +35,14 @@ public class PrecheckLimitsConfig {
     }
 
     /**
-     * 热更新的阈值持有者：由 {@code PrecheckLimitsService} 初始化（库里有配置用库里的）。
+     * 全应用唯一的阈值持有者。
      *
-     * 放在这里而不是在 Service 里 @PostConstruct：保证任何判定路径拿到的 holder 都已就绪，
-     * 不会出现"上下文启动完成但阈值还没加载"的窗口。
+     * 这里只创建"默认值版"，真正的库值由 {@code PrecheckLimitsService} 构造时写入同一个实例。
+     * **禁止**在 {@code @Bean} 方法里手工 {@code new PrecheckLimitsService(...)}：
+     * 那会造出第二个 Holder，管理端改的与服务端判定读的不是同一个对象（历史缺陷 H-02）。
      */
     @Bean
-    public PrecheckLimitsHolder precheckLimitsHolder(PrecheckLimits precheckLimitsDefaults,
-                                                     com.aegis.infrastructure.admin.PrecheckLimitsRepository repository) {
-        return new com.aegis.infrastructure.admin.PrecheckLimitsService(repository, precheckLimitsDefaults).holder();
+    public PrecheckLimitsHolder precheckLimitsHolder(PrecheckLimits precheckLimitsDefaults) {
+        return new PrecheckLimitsHolder(precheckLimitsDefaults);
     }
 }

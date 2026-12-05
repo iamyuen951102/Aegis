@@ -64,7 +64,7 @@ class RuleMetadataValidationTest {
         new RuleMetadataResolver().validateAll(kieBase);
 
         RuleHit hit = new RuleExecutionService(kieBase, new RuleMetadataResolver())
-                .evaluate(new com.aegis.rule.fact.PrecheckFact("t", "c", "a", 22, 0, false)).get(0);
+                .evaluate(new com.aegis.rule.fact.PrecheckFact("t", "c", "a", 22, 0)).get(0);
         assertEquals(Severity.BLOCK, hit.severity());
     }
 
@@ -75,7 +75,7 @@ class RuleMetadataValidationTest {
         new RuleMetadataResolver().validateAll(kieBase);
 
         RuleHit hit = new RuleExecutionService(kieBase, new RuleMetadataResolver())
-                .evaluate(new com.aegis.rule.fact.PrecheckFact("t", "c", "a", 22, 0, false)).get(0);
+                .evaluate(new com.aegis.rule.fact.PrecheckFact("t", "c", "a", 22, 0)).get(0);
         assertEquals(java.util.List.of(Action.ALERT, Action.FORCE_HANDOFF), hit.actions());
     }
 
