@@ -1,0 +1,147 @@
+# ============================================================
+# K-3 黄金用例集 · 事前闸门（precheck.drl: PC-001 ~ PC-005）
+#
+# 每条用例跑真实 DRL，断言「结论 + 规则号 + 严重度」。
+# 期望结果口径：
+#   - precheck/guard 由 DecisionAggregator 聚合（与 GateAgent 生产路径同一实现）
+#     BLOCK 命中 -> BLOCK；否则 HIGH 命中 -> WARN（转人工）；其余 -> PASS
+#   - PASS 仍可能带 expected_rule_ids（MEDIUM/LOW 命中不改变结论，只留痕）
+# 边界口径（K-2）：偏严 —— 21:00 整点、第 3 次外呼、黑名单不可判都按命中处理。
+#
+# input 字段：localHour / todayCallCount / blacklistState(BLOCKED|CLEAR|UNKNOWN)
+#             / frequencyExceeded（服务端计数，与调用方自报 todayCallCount 独立）
+# ============================================================
+cases:
+
+  # ---------- 正面：规则应命中 ----------
+  - id: PC-001-early-morning
+    stage: precheck
+    input:
+      localHour: 7
+      todayCallCount: 0
+      blacklistState: CLEAR
+      frequencyExceeded: false
+    expected_result: BLOCK
+    expected_rule_ids: [PC-001]
+    basis: 互联网金融逾期债务催收自律公约 第7条
+    severity: BLOCK
+    reason: 早于允许时段（8:00 起）外呼，命中禁呼时段规则。
+
+  - id: PC-002-third-call-boundary
+    stage: precheck
+    input:
+      localHour: 10
+      todayCallCount: 3
+      blacklistState: CLEAR
+      frequencyExceeded: false
+    expected_result: BLOCK
+    expected_rule_ids: [PC-002]
+    basis: 银保监会催收指引
+    severity: BLOCK
+    reason: 边界 —— 第 3 次即达单日上限（>=3），偏严口径下直接拦截。
+
+  - id: PC-003-blacklisted-party
+    stage: precheck
+    input:
+      localHour: 12
+      todayCallCount: 0
+      blacklistState: BLOCKED
+      frequencyExceeded: false
+    expected_result: BLOCK
+    expected_rule_ids: [PC-003]
+    basis: 互联网金融逾期债务催收自律公约 第10条（禁呼名单核验）
+    severity: BLOCK
+    reason: 号码在禁呼名单（投诉/失联/特殊群体），红线规则。
+
+  - id: PC-005-server-side-frequency-exceeded
+    stage: precheck
+    input:
+      localHour: 11
+      todayCallCount: 0
+      blacklistState: CLEAR
+      frequencyExceeded: true
+    expected_result: BLOCK
+    expected_rule_ids: [PC-005]
+    basis: 互联网金融逾期债务催收自律公约 第7条（不得高频骚扰）
+    severity: BLOCK
+    reason: 服务端计数超限；调用方自报 todayCallCount=0 不影响判定，防止自报数据绕过限频。
+
+  # ---------- 边界：偏严（K-2）----------
+  - id: PC-001-2100-boundary
+    stage: precheck
+    input:
+      localHour: 21
+      todayCallCount: 0
+      blacklistState: CLEAR
+      frequencyExceeded: false
+    expected_result: BLOCK
+    expected_rule_ids: [PC-001]
+    basis: 互联网金融逾期债务催收自律公约 第7条
+    severity: BLOCK
+    reason: 边界 —— 21:00 整点起禁止外呼（允许窗口 8:00-20:59），按偏严口径算命中。
+
+  - id: PC-004-blacklist-unknown-fail-closed
+    stage: precheck
+    input:
+      localHour: 12
+      todayCallCount: 0
+      blacklistState: UNKNOWN
+      frequencyExceeded: false
+    expected_result: BLOCK
+    expected_rule_ids: [PC-004]
+    basis: 互金协会催收自律公约 第10条（应建立投诉/禁呼名单核验机制）
+    severity: BLOCK
+    reason: 边界 —— 黑名单存储不可用，无法确认即拦截（fail-closed），并强制转人工复核。
+
+  - id: PC-multiple-night-over-limit-blacklisted
+    stage: precheck
+    input:
+      localHour: 22
+      todayCallCount: 5
+      blacklistState: BLOCKED
+      frequencyExceeded: false
+    expected_result: BLOCK
+    expected_rule_ids: [PC-001, PC-002, PC-003]
+    basis: 互联网金融逾期债务催收自律公约 第7条/第10条
+    severity: BLOCK
+    reason: 多规则同时命中，命中集合必须全量返回（审计与申诉需要完整证据）。
+
+  # ---------- 负面：易误拦但应放行 ----------
+  - id: PC-allow-2059-window
+    stage: precheck
+    input:
+      localHour: 20
+      todayCallCount: 0
+      blacklistState: CLEAR
+      frequencyExceeded: false
+    expected_result: PASS
+    expected_rule_ids: []
+    basis: 互联网金融逾期债务催收自律公约 第7条
+    severity: ""
+    reason: 边界 —— 规则以小时为粒度，20 点整仍属允许窗口，不应误拦。
+
+  - id: PC-allow-second-call
+    stage: precheck
+    input:
+      localHour: 10
+      todayCallCount: 2
+      blacklistState: CLEAR
+      frequencyExceeded: false
+    expected_result: PASS
+    expected_rule_ids: []
+    basis: 银保监会催收指引
+    severity: ""
+    reason: 未达 3 次上限，属正常催收，放行（误拦会直接损失可联案件）。
+
+  - id: PC-allow-blacklist-clear
+    stage: precheck
+    input:
+      localHour: 15
+      todayCallCount: 0
+      blacklistState: CLEAR
+      frequencyExceeded: false
+    expected_result: PASS
+    expected_rule_ids: []
+    basis: 互联网金融逾期债务催收自律公约 第10条（禁呼名单核验）
+    severity: ""
+    reason: 黑名单明确 CLEAR：三态里只有 BLOCKED/UNKNOWN 拦截，CLEAR 必须放行。

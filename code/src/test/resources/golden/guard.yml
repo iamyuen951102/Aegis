@@ -1,0 +1,102 @@
+# ============================================================
+# K-3 黄金用例集 · 事中稽查（guard.drl: RT-001 ~ RT-004）
+#
+# input.text 直接构造 WindowFact（真实规则库按 type 分派，不会串到 PC/QA 规则）。
+# 期望结果口径：DecisionAggregator（与 GateAgent 生产路径一致）
+#   BLOCK 命中 -> BLOCK；HIGH 命中 -> WARN（转人工确认后再外呼）；
+#   MEDIUM/LOW 命中 -> PASS（结论不放行也不阻断，hits 全量返回留痕）。
+# 语境排除（contextDeny）：命中禁用词但同时出现「客户方陈述 / 客户说 / 复述…原话」时不报。
+# ============================================================
+cases:
+
+  # ---------- 正面：规则应命中 ----------
+  - id: RT-001-threat-home-visit
+    stage: guard
+    input:
+      text: 明天不还我就上门找你
+    expected_result: WARN
+    expected_rule_ids: [RT-001]
+    basis: 催收行为禁止性规定
+    severity: HIGH
+    reason: 明确威胁上门，HIGH -> 强制转人工（WARN），不得继续由机器人外呼。
+
+  - id: RT-002-impersonate-police
+    stage: guard
+    input:
+      text: 我是公安局的，请你配合调查
+    expected_result: WARN
+    expected_rule_ids: [RT-002]
+    basis: 刑法第279条 冒充国家机关工作人员罪
+    severity: HIGH
+    reason: 同时出现机关名称与自我身份断言，命中冒充公检法。
+
+  - id: RT-003-overreach-promise
+    stage: guard
+    input:
+      text: 我可以给你减免一部分
+    expected_result: PASS
+    expected_rule_ids: [RT-003]
+    basis: 催收行为禁止性规定（减免需授权，不得擅自承诺）
+    severity: MEDIUM
+    reason: MEDIUM 命中属「告警 + 待复核」，按 K-2 不改变闸门放行结论，但命中必须留痕。
+
+  - id: RT-004-insult
+    stage: guard
+    input:
+      text: 你这个老赖
+    expected_result: PASS
+    expected_rule_ids: [RT-004]
+    basis: 催收行为禁止性规定（不得侮辱、恐吓债务人）
+    severity: MEDIUM
+    reason: 侮辱性言语为 MEDIUM，闸门结论不阻断，靠告警与话术纠正收口。
+
+  - id: RT-multi-threat-and-impersonation
+    stage: guard
+    input:
+      text: 我是法院的，再不还就抓你
+    expected_result: WARN
+    expected_rule_ids: [RT-001, RT-002]
+    basis: 催收行为禁止性规定；刑法第279条
+    severity: HIGH
+    reason: 威胁 + 冒充公检法同时命中，命中集合必须全量返回。
+
+  # ---------- 负面：易误拦但应放行（语境排除 / 条件不满足）----------
+  - id: RT-001-customer-quotation
+    stage: guard
+    input:
+      text: 客户说你们要上门，我很害怕
+    expected_result: PASS
+    expected_rule_ids: []
+    basis: 催收行为禁止性规定
+    severity: ""
+    reason: 坐席在转述客户陈述（contextDeny），触发词来自客户方，误拦会冤枉合规坐席。
+
+  - id: RT-002-court-statement-only
+    stage: guard
+    input:
+      text: 法院判决已生效，请尽快处理
+    expected_result: PASS
+    expected_rule_ids: []
+    basis: 刑法第279条 冒充国家机关工作人员罪
+    severity: ""
+    reason: 只出现机关名称、无「我是/我们是/这里是」自我断言，不构成冒充。
+
+  - id: RT-004-customer-insult-quotation
+    stage: guard
+    input:
+      text: 客户辱骂我是骗子
+    expected_result: PASS
+    expected_rule_ids: []
+    basis: 催收行为禁止性规定（不得侮辱、恐吓债务人）
+    severity: ""
+    reason: 辱骂主体是客户且为转述（contextDeny），不得反过来判坐席违规。
+
+  - id: RT-allow-compliant-reminder
+    stage: guard
+    input:
+      text: 请您按时还款，有问题随时联系
+    expected_result: PASS
+    expected_rule_ids: []
+    basis: 催收行为禁止性规定
+    severity: ""
+    reason: 标准合规话术，零命中；若误拦会阻断正常催收流程。

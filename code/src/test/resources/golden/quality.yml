@@ -1,0 +1,102 @@
+# ============================================================
+# K-3 黄金用例集 · 事后质检（quality.drl: QA-001 ~ QA-003）
+#
+# input: head60s / head120s（未采集为 null）、durationSeconds、status(ACTIVE|COMPLETED|ABORTED)
+# 期望结果口径：事后质检没有闸门结论（命中即落 AuditFinding），按 K-2 口径折算：
+#   BLOCK/HIGH -> BLOCK；MEDIUM -> WARN（待复核）；LOW -> PASS（仅留痕）；零命中 -> PASS。
+# ============================================================
+cases:
+
+  # ---------- 正面：规则应命中 ----------
+  - id: QA-001-002-missing-identity
+    stage: quality
+    input:
+      head60s: 你欠的钱什么时候还
+      head120s: 你欠的钱什么时候还
+      durationSeconds: 60
+      status: COMPLETED
+    expected_result: WARN
+    expected_rule_ids: [QA-001, QA-002]
+    basis: 催收行为规范 第3条；催收行为规范（身份核实义务）
+    severity: LOW,MEDIUM
+    reason: 未表明身份也未核实债务人身份，QA-001(LOW) + QA-002(MEDIUM)，按 K-2 至少待复核。
+
+  - id: QA-003-short-completed-call
+    stage: quality
+    input:
+      head60s: null
+      head120s: null
+      durationSeconds: 29
+      status: COMPLETED
+    expected_result: PASS
+    expected_rule_ids: [QA-003]
+    basis: 催收行为规范（催收过程留痕与真实沟通要求）
+    severity: LOW
+    reason: 29 秒即标记完成，属敷衍嫌疑；LOW 仅留痕，不产生对外处置。
+
+  - id: QA-001-identity-missing-only
+    stage: quality
+    input:
+      head60s: 您欠款已经逾期很久了
+      head120s: 请问您是张三先生吗
+      durationSeconds: 60
+      status: COMPLETED
+    expected_result: PASS
+    expected_rule_ids: [QA-001]
+    basis: 催收行为规范 第3条
+    severity: LOW
+    reason: 前 60 秒未表明身份但 120 秒内已核实身份，只有 LOW 命中，仅留痕。
+
+  # ---------- 边界：偏严（K-2）----------
+  - id: QA-003-30s-boundary
+    stage: quality
+    input:
+      head60s: null
+      head120s: null
+      durationSeconds: 30
+      status: COMPLETED
+    expected_result: PASS
+    expected_rule_ids: []
+    basis: 催收行为规范（催收过程留痕与真实沟通要求）
+    severity: ""
+    reason: 边界 —— 规则为 durationSeconds < 30，恰好 30 秒不触发；钉死阈值避免有人把 < 改成 <=。
+
+  # ---------- 负面：易误拦但应放行 ----------
+  - id: QA-allow-compliant-opening
+    stage: quality
+    input:
+      head60s: 我是XX公司的客服，请问您是张三先生吗
+      head120s: 我是XX公司的客服，请问您是张三先生吗
+      durationSeconds: 60
+      status: COMPLETED
+    expected_result: PASS
+    expected_rule_ids: []
+    basis: 催收行为规范 第3条；催收行为规范（身份核实义务）
+    severity: ""
+    reason: 合规开场（表明身份 + 委托关系 + 核实身份），零命中；误报会污染质检准确率指标。
+
+  - id: QA-allow-transcript-not-collected
+    stage: quality
+    input:
+      head60s: null
+      head120s: null
+      durationSeconds: 60
+      status: COMPLETED
+    expected_result: PASS
+    expected_rule_ids: []
+    basis: 催收行为规范 第3条
+    severity: ""
+    reason: 未采集转写时不得因 null 判「未表明身份」（否则等于惩罚数据缺失）。
+
+  - id: QA-allow-aborted-short-call
+    stage: quality
+    input:
+      head60s: null
+      head120s: null
+      durationSeconds: 20
+      status: ABORTED
+    expected_result: PASS
+    expected_rule_ids: []
+    basis: 催收行为规范（催收过程留痕与真实沟通要求）
+    severity: ""
+    reason: 未接通/中止的短通话不是「敷衍完成」，QA-003 只看 COMPLETED。
