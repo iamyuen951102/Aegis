@@ -151,6 +151,23 @@ aegis:
     cleanup-enabled: true
     cleanup-interval-ms: 60000
 
+  # 数据生命周期（C-2/C-6/C-7）
+  # 破坏性任务默认关闭（Z-6）；开启前先用 dry-run 看一遍会处理多少行。
+  retention:
+    enabled: false
+    dry-run: false
+    # HMAC 密钥（伪名化坐席/主体 ID）。缺失时清理任务拒绝执行，不会退化成弱匿名化。
+    # 生产走环境变量：AEGIS_RETENTION_SECRET
+    anonymization-secret: ${AEGIS_RETENTION_SECRET:}
+    session-retention: 30d
+    violation-retention: 365d
+    decision-event-retention: 90d
+    # 匿名化（软删除）后多久物理删除：客户同意或法定最长保留期后才真正落盘删除
+    purge-after-anonymized-days: 365d
+    batch-size: 500
+    interval-ms: 3600000
+    initial-delay-ms: 600000
+
   # Agent配置
   agent:
     gate:

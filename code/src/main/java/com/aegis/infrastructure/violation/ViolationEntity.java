@@ -152,4 +152,43 @@ public class ViolationEntity {
     public Instant getOccurredAt() {
         return occurredAt;
     }
+
+    public boolean isLegalHold() {
+        return legalHold;
+    }
+
+    public Instant getAnonymizedAt() {
+        return anonymizedAt;
+    }
+
+    public Instant getDeletedAt() {
+        return deletedAt;
+    }
+
+    public void setLegalHold(boolean legalHold) {
+        this.legalHold = legalHold;
+    }
+
+    /** 匿名化：清空命中原文（snippet），时间截断到小时 */
+    public void anonymize(Instant truncatedTime, Instant now) {
+        this.snippet = null;
+        this.occurredAt = truncatedTime;
+        this.anonymizedAt = now;
+        this.deletedAt = now;
+    }
+    /**
+     * 法律保全（C-6）：争议/申诉/调查中的证据不允许被清理任务删除。
+     * 清理 SQL 一律带 legal_hold = false。
+     */
+    @Column(name = "legal_hold", nullable = false)
+    private boolean legalHold;
+
+    /** 匿名化时间：非空表示个人信息已清除、准标识符已降精度 */
+    @Column(name = "anonymized_at")
+    private Instant anonymizedAt;
+
+    /** 软删除时间：非空表示已从正常查询中排除；超过保留期后物理删除 */
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
+
 }
