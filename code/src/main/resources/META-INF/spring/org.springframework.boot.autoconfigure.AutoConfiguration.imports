@@ -1,2 +1,3 @@
 com.aegis.infrastructure.cache.CacheAutoConfiguration
 com.aegis.infrastructure.limiter.LimiterAutoConfiguration
+com.aegis.infrastructure.idempotency.IdempotencyAutoConfiguration

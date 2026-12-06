@@ -151,6 +151,26 @@ public class CallSessionEntity {
         this.legalHold = legalHold;
     }
 
+    public boolean isDegraded() {
+        return degraded;
+    }
+
+    public String getDegradedReason() {
+        return degradedReason;
+    }
+
+    /**
+     * 标记降级（B-7）：实时稽查没有完整覆盖这通电话，会话结束后需要补一次质检。
+     *
+     * 只在"依赖不可用"时置位，不用于"发现违规"——后者是正常判定结果。
+     */
+    public void markDegraded(String reason, Instant now) {
+        this.degraded = true;
+        this.degradedReason = reason == null ? null
+                : reason.substring(0, Math.min(reason.length(), 64));
+        this.updatedAt = now;
+    }
+
     /**
      * 匿名化（C-2/C-7）：清除可重识别信息并把时间降精度
      *
@@ -178,5 +198,13 @@ public class CallSessionEntity {
     /** 软删除时间：非空表示已从正常查询中排除；超过保留期后物理删除 */
     @Column(name = "deleted_at")
     private Instant deletedAt;
+
+    /** 实时稽查降级标记（B-7）：true 表示这通电话的实时覆盖不完整 */
+    @Column(name = "degraded", nullable = false)
+    private boolean degraded;
+
+    /** 降级原因（转写不可用 / 积压溢出 / 低置信度等），便于统计与排障 */
+    @Column(name = "degraded_reason", length = 64)
+    private String degradedReason;
 
 }

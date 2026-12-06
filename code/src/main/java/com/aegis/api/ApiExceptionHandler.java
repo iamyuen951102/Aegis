@@ -1,5 +1,6 @@
 package com.aegis.api;
 
+import com.aegis.infrastructure.session.SessionCapacityExceededException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -51,6 +52,19 @@ public class ApiExceptionHandler {
         return body(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_STATE_INVALID", e.getMessage(), null);
     }
 
+    /**
+     * 容量/配额不足（B-7）：429 + Retry-After
+     *
+     * 单独处理而不走通用 ResponseStatusException：调用方需要 Retry-After 才知道该等多久，
+     * 也需要稳定 code 区分"等一下再来"与"依赖挂了"。
+     */
+    @ExceptionHandler(SessionCapacityExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleCapacity(SessionCapacityExceededException e) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", String.valueOf(e.retryAfterSeconds()))
+                .body(payload(HttpStatus.TOO_MANY_REQUESTS, e.code(), e.getReason(), null));
+    }
+
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<Map<String, Object>> handleResponseStatus(ResponseStatusException e) {
         // 保留框架层语义（404/405/415 等），不要把明确的 4xx 变成 500
@@ -99,6 +113,11 @@ public class ApiExceptionHandler {
 
     private static ResponseEntity<Map<String, Object>> body(
             HttpStatus status, String code, String message, Map<String, String> details) {
+        return ResponseEntity.status(status).body(payload(status, code, message, details));
+    }
+
+    private static Map<String, Object> payload(
+            HttpStatus status, String code, String message, Map<String, String> details) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("timestamp", Instant.now());
         payload.put("status", status.value());
@@ -108,6 +127,6 @@ public class ApiExceptionHandler {
         if (details != null && !details.isEmpty()) {
             payload.put("details", details);
         }
-        return ResponseEntity.status(status).body(payload);
+        return payload;
     }
 }

@@ -38,6 +38,9 @@ import java.util.Objects;
  */
 public final class AhoCorasickMatcher {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(AhoCorasickMatcher.class);
+
     /** 起始下标升序，同起点最长优先（{@code endPos} 降序） */
     private static final Comparator<MatchResult> MATCH_ORDER =
             Comparator.comparingInt(MatchResult::startPos)
@@ -108,7 +111,14 @@ public final class AhoCorasickMatcher {
         if (text.isEmpty()) {
             return List.of();
         }
-        char[] probe = lowerCaseChars(text);
+        // 归一化后再扫描（L-1）：同音/形近/插入符号/繁简/全半角的差异不应让规则失效。
+        // sourceIndex 把命中位置映回原文，保证 snippet 仍是原文而不是归一化文本。
+        TextNormalizer.Normalized normalized = TextNormalizer.normalize(text);
+        if (normalized.text().isEmpty()) {
+            // 文本全是标点/符号：退回原文匹配，保证"字面量符号模式"的既有语义不丢
+            normalized = identityNormalization(text);
+        }
+        char[] probe = lowerCaseChars(normalized.text());
         List<MatchResult> hits = new ArrayList<>();
         int state = 0;
         for (int i = 0; i < probe.length; i++) {
@@ -117,13 +127,23 @@ public final class AhoCorasickMatcher {
             for (int k = 0; k < out.size(); k++) {
                 int patternIndex = out.get(k);
                 int start = i + 1 - this.patterns.get(patternIndex).length();
-                if (!isSuppressedByContext(text, start, i + 1)) {
-                    hits.add(new MatchResult(this.patterns.get(patternIndex), start, i + 1));
+                int[] sourceRange = normalized.toSourceRange(start, i + 1);
+                if (!isSuppressedByContext(text, sourceRange[0], sourceRange[1])) {
+                    hits.add(new MatchResult(this.patterns.get(patternIndex), sourceRange[0], sourceRange[1]));
                 }
             }
         }
         hits.sort(MATCH_ORDER);
         return List.copyOf(hits);
+    }
+
+    /** 恒等映射：不做归一化，用于"归一化后为空"的纯符号文本 */
+    private static TextNormalizer.Normalized identityNormalization(String text) {
+        int[] indexes = new int[text.length()];
+        for (int i = 0; i < indexes.length; i++) {
+            indexes[i] = i;
+        }
+        return new TextNormalizer.Normalized(text, indexes);
     }
 
     /** 模式数量（启动日志/指标用） */
@@ -147,7 +167,16 @@ public final class AhoCorasickMatcher {
             if (pattern.isBlank()) {
                 throw new IllegalArgumentException("pattern cannot be blank");
             }
-            unique.add(pattern);
+            // 词表与文本走同一套归一化，否则"威.胁"能匹配但"威胁"不能（或反之）
+            String normalizedPattern = TextNormalizer.normalizeToText(pattern);
+            if (normalizedPattern.isEmpty()) {
+                // 纯符号模式（如 ".*"）：归一化会丢弃标点，因此它只能命中"全是符号"的文本。
+                // 保留原样并告警，避免词表里混入这类条目却以为它在生效。
+                log.warn("热词全为标点/符号，归一化后无有效字符，只能命中纯符号文本：pattern={}", pattern);
+                unique.add(pattern);
+                continue;
+            }
+            unique.add(normalizedPattern);
         }
         return List.copyOf(unique);
     }

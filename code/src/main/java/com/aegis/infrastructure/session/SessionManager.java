@@ -1,5 +1,6 @@
 package com.aegis.infrastructure.session;
 
+import com.aegis.agent.audit.DegradedAuditTrigger;
 import com.aegis.agent.guard.GuardAgent;
 import com.aegis.agent.guard.GuardAlert;
 import com.aegis.agent.guard.GuardCommand;
@@ -76,6 +77,14 @@ public class SessionManager {
      */
     private static final long RULE_PACKAGE_PLACEHOLDER = 1L;
 
+    /**
+     * 容量不足时的 Retry-After（秒）
+     *
+     * 取 5 秒：空闲会话回收默认 60 秒一轮、显式 end 通常更快，
+     * 5 秒既不会让调用方打空转，也不至于把"刚腾出的槽位"等太久。
+     */
+    private static final long CAPACITY_RETRY_AFTER_SECONDS = 5L;
+
     private final GuardAgent guardAgent;
     private final VersionSelector versionSelector;
     private final ViolationService violationService;
@@ -85,6 +94,10 @@ public class SessionManager {
     private final Duration idleTtl;
     /** 可为 null：单元测试的轻量装配不落库 */
     private final SessionRegistry registry;
+    /** 可为 null：降级会话的自动补质检（B-7）；缺失时只记录降级标记 */
+    private DegradedAuditTrigger degradedAuditTrigger;
+    /** 低置信度阈值（L-2）：低于它即标记 DEGRADED，默认 0.7 */
+    private double lowConfidenceThreshold = 0.7;
     /** 容量核算锁：只保护计数与 map 增删，不覆盖 transcript 的业务执行 */
     private final Object capacityLock = new Object();
     private final ConcurrentMap<String, AtomicInteger> perTenantCount = new ConcurrentHashMap<>();
@@ -129,6 +142,30 @@ public class SessionManager {
         this.registry = registry;
     }
 
+    /**
+     * 可选注入：降级会话补质检（B-7）
+     *
+     * 用 setter 而不是构造参数：轻量装配（单测）不需要它，也不该被迫传 null。
+     */
+    @Autowired(required = false)
+    public void setDegradedAuditTrigger(DegradedAuditTrigger trigger) {
+        this.degradedAuditTrigger = trigger;
+    }
+
+    /**
+     * 低置信度阈值（L-2）
+     *
+     * 用 setter 而不是构造参数：轻量装配（单测）不需要它，也不该被迫传默认值。
+     */
+    @Autowired(required = false)
+    public void setLowConfidenceThreshold(
+            @Value("${aegis.agent.guard.low-confidence-threshold:0.7}") double threshold) {
+        if (threshold <= 0 || threshold > 1) {
+            throw new IllegalArgumentException("low-confidence-threshold must be in (0,1]");
+        }
+        this.lowConfidenceThreshold = threshold;
+    }
+
     // ---------------------------------------------------------------- 生命周期
 
     public CreatedSession create(String tenantId, String caseId, String agentId, String requestedRuleVersion) {
@@ -140,13 +177,13 @@ public class SessionManager {
         synchronized (capacityLock) {
             expired = removeExpiredLocked(Instant.now());
             if (sessions.size() >= maxSessions) {
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                        "session capacity reached, retry later");
+                // B-7：容量不足是"稍后重试"语义，统一 429 + Retry-After；
+                // 503 只留给依赖不可用（Redis/外部服务），两者不能混用
+                throw SessionCapacityExceededException.globalCapacity(CAPACITY_RETRY_AFTER_SECONDS);
             }
             AtomicInteger tenantCount = perTenantCount.computeIfAbsent(tenantId, key -> new AtomicInteger());
             if (tenantCount.get() >= maxSessionsPerTenant) {
-                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
-                        "tenant session quota exceeded");
+                throw SessionCapacityExceededException.tenantQuota(CAPACITY_RETRY_AFTER_SECONDS);
             }
             sessions.put(session.sessionId().value(), new ManagedSession(session));
             tenantCount.incrementAndGet();
@@ -181,13 +218,75 @@ public class SessionManager {
         }
         guardAgent.endSession(sessionId);
         persistEnded(sessionId, ended.status());
-        log.info("会话结束：session={} status={}", sessionId, ended.status());
+        // B-7：实时层降级过（转写不可用/积压溢出）的通话，结束后自动补一次离线质检。
+        // 放在最后且自吞异常：补质检失败不能把"结束会话"变成失败响应。
+        triggerDegradedAudit(state, ended);
+        log.info("会话结束：session={} status={} degraded={}",
+                sessionId, ended.status(), state.degradedReason() != null);
         return new EndedSession(sessionId, ended.status());
+    }
+
+    /**
+     * 标记实时稽查降级（B-7 场景 3/4）
+     *
+     * 语义：**不阻断通话**，但记录"这通电话的实时覆盖不完整"，会话结束时补质检。
+     * 与"发现违规"区分开：后者走 violation/告警，不走这里。
+     *
+     * @param reason 原因（如 transcript-unavailable / backlog-overflow / low-confidence），会被截断到 64 字符
+     */
+    public void markDegraded(String sessionId, String reason) {
+        ManagedSession state = require(sessionId);
+        synchronized (state) {
+            requireTrackedLocked(sessionId, state);
+            state.markDegraded(reason);
+        }
+        if (registry != null) {
+            try {
+                registry.markDegraded(sessionId, reason);
+            } catch (RuntimeException e) {
+                // 降级标记落库失败只影响"重启后能否补质检"，不影响当前会话继续
+                log.warn("降级标记落库失败：session={}", sessionId, e);
+            }
+        }
+        log.warn("会话标记为降级（实时稽查覆盖不完整）：session={} reason={}", sessionId, reason);
+    }
+
+    private void triggerDegradedAudit(ManagedSession state, CallSession ended) {
+        String reason = state.degradedReason();
+        if (reason == null || degradedAuditTrigger == null) {
+            return;
+        }
+        try {
+            degradedAuditTrigger.onDegradedSessionEnded(
+                    ended.tenantId().value(), ended.sessionId().value(), ended.ruleVersion(), reason);
+        } catch (RuntimeException e) {
+            log.error("降级会话补质检触发失败（忽略）：session={}", ended.sessionId().value(), e);
+        }
     }
 
     // ---------------------------------------------------------------- 转写注入
 
     public TranscriptOutcome transcript(String sessionId, Speaker speaker, String text) {
+        return transcript(sessionId, speaker, text, null, null);
+    }
+
+    /**
+     * 注入一帧转写，并带上上游的置信度与语种（L-2 / L-4）
+     *
+     * 低置信度或非普通话**不阻断**（追溯优先，B-7 同口径），但会把会话标记 DEGRADED，
+     * 结束后自动补质检。判定本身仍然照常执行：标记的是"这一帧可能听错了"，
+     * 不是"这一帧不算数"。
+     */
+    public TranscriptOutcome transcript(String sessionId, Speaker speaker, String text,
+                                        Double confidence, String language) {
+        if (confidence != null && confidence < lowConfidenceThreshold) {
+            markDegraded(sessionId, "low-confidence");
+        }
+        if (language != null && !language.isBlank() && !language.toLowerCase(java.util.Locale.ROOT)
+                .startsWith("zh")) {
+            // L-4：仅声明支持普通话简体；其它语种靠事后质检兜底，而不是假装支持
+            markDegraded(sessionId, "unsupported-language");
+        }
         ManagedSession state = require(sessionId);
         synchronized (state) {
             requireTrackedLocked(sessionId, state);
@@ -422,6 +521,8 @@ public class SessionManager {
         private volatile Instant lastActivityAt;
         /** 最近一次活动时间落库时间（节流 5 秒） */
         private volatile Instant lastPersistedAt;
+        /** 降级原因（B-7）；null 表示实时稽查正常 */
+        private volatile String degradedReason;
 
         private ManagedSession(CallSession session) {
             this.current = session;
@@ -445,6 +546,17 @@ public class SessionManager {
 
         private void touch() {
             this.lastActivityAt = Instant.now();
+        }
+
+        /** 只记录第一条原因：首个故障通常才是根因，后面的多是它的连锁反应 */
+        private void markDegraded(String reason) {
+            if (this.degradedReason == null) {
+                this.degradedReason = reason;
+            }
+        }
+
+        private String degradedReason() {
+            return degradedReason;
         }
 
         private Duration idleFor(Instant now) {

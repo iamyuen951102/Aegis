@@ -3,6 +3,7 @@ package com.aegis.infrastructure.outbox;
 import com.aegis.infrastructure.ledger.DecisionOutboxEntity;
 import com.aegis.infrastructure.ledger.DecisionOutboxRepository;
 import com.aegis.infrastructure.ledger.OutboxStatus;
+import com.aegis.infrastructure.time.ClockSource;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -43,6 +44,8 @@ public class OutboxDispatcher {
     private final int batchSize;
     private final int maxRetries;
     private final long leaseSeconds;
+    /** 租约判断的时间来源（N-1）：生产读数据库时钟，避免多实例漂移 */
+    private final ClockSource clock;
     /** 实例标识：写进 lease_owner，排障时能看出是哪个实例领走的 */
     private final String instanceId = "outbox-" + UUID.randomUUID();
 
@@ -53,7 +56,8 @@ public class OutboxDispatcher {
             OutboxLeaseStore leaseStore,
             @Value("${aegis.outbox.batch-size:50}") int batchSize,
             @Value("${aegis.outbox.max-retries:5}") int maxRetries,
-            @Value("${aegis.outbox.lease-seconds:60}") long leaseSeconds) {
+            @Value("${aegis.outbox.lease-seconds:60}") long leaseSeconds,
+            ClockSource clock) {
         if (batchSize <= 0) {
             throw new IllegalArgumentException("outbox batch-size must be positive");
         }
@@ -69,6 +73,7 @@ public class OutboxDispatcher {
         this.batchSize = batchSize;
         this.maxRetries = maxRetries;
         this.leaseSeconds = leaseSeconds;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
@@ -77,7 +82,8 @@ public class OutboxDispatcher {
      * @return 本轮成功投递条数
      */
     public int dispatchPending() {
-        Instant now = Instant.now();
+        // 权威时钟来自数据库：否则两台机器差几秒就会互相抢租约（N-1）
+        Instant now = clock.now();
         int reclaimed = leaseStore.reclaimExpired(now);
         if (reclaimed > 0) {
             log.warn("[outbox] reclaimed {} expired lease(s) from crashed/stopped instances", reclaimed);
@@ -87,7 +93,7 @@ public class OutboxDispatcher {
                 OutboxStatus.NEW, now, PageRequest.of(0, batchSize));
         int sent = 0;
         for (DecisionOutboxEntity record : candidates) {
-            Instant leaseUntil = Instant.now().plusSeconds(leaseSeconds);
+            Instant leaseUntil = now.plusSeconds(leaseSeconds);
             int claimed = leaseStore.claim(record.getId(), instanceId, leaseUntil);
             if (claimed != 1) {
                 // 已被其它实例领走：本轮跳过，不做任何投递

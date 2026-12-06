@@ -1,5 +1,6 @@
 package com.aegis.agent.audit;
 
+import com.aegis.infrastructure.time.ClockSource;
 import java.time.Instant;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,15 +20,18 @@ public class AuditLeaseReaper {
     private static final Logger log = LoggerFactory.getLogger(AuditLeaseReaper.class);
 
     private final AuditJobPersister persister;
+    /** 过期判断用数据库时钟（N-1）：多个执行器必须对"什么时候算过期"有同一答案 */
+    private final ClockSource clock;
 
-    public AuditLeaseReaper(AuditJobPersister persister) {
+    public AuditLeaseReaper(AuditJobPersister persister, ClockSource clock) {
         this.persister = persister;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     @Scheduled(fixedDelayString = "${aegis.agent.audit.lease-check-interval-ms:60000}")
     public void reap() {
         try {
-            int expired = persister.expireLeases(Instant.now());
+            int expired = persister.expireLeases(clock.now());
             if (expired > 0) {
                 log.warn("质检任务执行器租约过期，已标记 FAILED：count={}", expired);
             }

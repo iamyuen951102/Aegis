@@ -69,7 +69,8 @@ public class SessionController {
         tenantAccessGuard.verifyTenant(sessionManager.tenantOf(sessionId));
         Speaker speaker = request.speaker() == null ? Speaker.UNKNOWN : request.speaker();
         SessionManager.TranscriptOutcome outcome =
-                sessionManager.transcript(sessionId, speaker, request.text());
+                sessionManager.transcript(sessionId, speaker, request.text(),
+                        request.confidence(), request.language());
         return TranscriptResponse.from(outcome);
     }
 

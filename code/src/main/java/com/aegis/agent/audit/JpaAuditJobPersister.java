@@ -2,6 +2,7 @@ package com.aegis.agent.audit;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.aegis.infrastructure.time.ClockSource;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.List;
@@ -32,22 +33,26 @@ public class JpaAuditJobPersister implements AuditJobPersister {
     private final AuditJobRepository repository;
     private final ObjectMapper objectMapper;
     private final long leaseSeconds;
+    /** 租约时间来源（N-1）：生产读数据库时钟，避免多实例漂移 */
+    private final ClockSource clock;
 
     public JpaAuditJobPersister(AuditJobRepository repository, ObjectMapper objectMapper,
-                               @Value("${aegis.agent.audit.lease-seconds:120}") long leaseSeconds) {
+                               @Value("${aegis.agent.audit.lease-seconds:120}") long leaseSeconds,
+                               ClockSource clock) {
         this.repository = Objects.requireNonNull(repository, "repository cannot be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper cannot be null");
         if (leaseSeconds <= 0) {
             throw new IllegalArgumentException("audit lease-seconds must be positive");
         }
         this.leaseSeconds = leaseSeconds;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     @Override
     @Transactional
     public void save(AuditJob job) {
         String resultsJson = serialize(job.results());
-        Instant leaseUntil = job.finished() ? null : Instant.now().plusSeconds(leaseSeconds);
+        Instant leaseUntil = job.finished() ? null : clock.now().plusSeconds(leaseSeconds);
         AuditJobEntity entity = repository.findById(job.jobId())
                 .orElseGet(() -> new AuditJobEntity(job, resultsJson, leaseUntil));
         entity.apply(job, resultsJson, leaseUntil);

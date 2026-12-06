@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -87,6 +88,101 @@ class SessionManagerTest {
 
     private String newSession() {
         return manager.create("tenant-a", "case-1", "agent-1", null).sessionId();
+    }
+
+    // ---------------------------------------------------------------- B-7 降级与补质检
+
+    @Test
+    void degradedSessionTriggersAuditOnEndExactlyOnce() {
+        com.aegis.agent.audit.DegradedAuditTrigger trigger =
+                mock(com.aegis.agent.audit.DegradedAuditTrigger.class);
+        manager.setDegradedAuditTrigger(trigger);
+        String sessionId = newSession();
+
+        manager.markDegraded(sessionId, "transcript-unavailable");
+        manager.end(sessionId, false);
+
+        verify(trigger).onDegradedSessionEnded(
+                org.mockito.ArgumentMatchers.eq("tenant-a"),
+                org.mockito.ArgumentMatchers.eq(sessionId),
+                org.mockito.ArgumentMatchers.eq("2.3.0"),
+                org.mockito.ArgumentMatchers.eq("transcript-unavailable"));
+    }
+
+    @Test
+    void normalSessionDoesNotTriggerCompensatingAudit() {
+        com.aegis.agent.audit.DegradedAuditTrigger trigger =
+                mock(com.aegis.agent.audit.DegradedAuditTrigger.class);
+        manager.setDegradedAuditTrigger(trigger);
+        String sessionId = newSession();
+
+        manager.end(sessionId, false);
+
+        verifyNoInteractions(trigger);
+    }
+
+    @Test
+    void lowConfidenceFrameMarksSessionDegradedWithoutBlocking() {
+        com.aegis.agent.audit.DegradedAuditTrigger trigger =
+                mock(com.aegis.agent.audit.DegradedAuditTrigger.class);
+        manager.setDegradedAuditTrigger(trigger);
+        String sessionId = newSession();
+
+        // 低置信度仍要照常判定：标记的是"可能听错了"，不是"这帧不算数"
+        manager.transcript(sessionId, Speaker.AGENT, "您好，我是XX公司的。", 0.42, "zh-CN");
+        manager.end(sessionId, false);
+
+        verify(trigger).onDegradedSessionEnded(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq("low-confidence"));
+    }
+
+    @Test
+    void highConfidenceZhFrameStaysFullyCovered() {
+        com.aegis.agent.audit.DegradedAuditTrigger trigger =
+                mock(com.aegis.agent.audit.DegradedAuditTrigger.class);
+        manager.setDegradedAuditTrigger(trigger);
+        String sessionId = newSession();
+
+        manager.transcript(sessionId, Speaker.AGENT, "您好，我是XX公司的。", 0.95, "zh-CN");
+        manager.end(sessionId, false);
+
+        verifyNoInteractions(trigger);
+    }
+
+    @Test
+    void nonMandarinLanguageMarksDegraded() {
+        com.aegis.agent.audit.DegradedAuditTrigger trigger =
+                mock(com.aegis.agent.audit.DegradedAuditTrigger.class);
+        manager.setDegradedAuditTrigger(trigger);
+        String sessionId = newSession();
+
+        manager.transcript(sessionId, Speaker.AGENT, "hello", 0.99, "en-US");
+        manager.end(sessionId, false);
+
+        verify(trigger).onDegradedSessionEnded(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq("unsupported-language"));
+    }
+
+    @Test
+    void firstDegradedReasonWins() {
+        com.aegis.agent.audit.DegradedAuditTrigger trigger =
+                mock(com.aegis.agent.audit.DegradedAuditTrigger.class);
+        manager.setDegradedAuditTrigger(trigger);
+        String sessionId = newSession();
+
+        manager.markDegraded(sessionId, "transcript-unavailable");
+        manager.markDegraded(sessionId, "backlog-overflow");
+        manager.end(sessionId, false);
+
+        // 首个故障通常才是根因，后续多是连锁反应
+        verify(trigger).onDegradedSessionEnded(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq("transcript-unavailable"));
     }
 
     // ---------------------------------------------------------------- 生命周期
@@ -336,7 +432,12 @@ class SessionManagerTest {
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
                 () -> capacity.create("tenant-b", "case-2", "agent-1", null));
 
-        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, error.getStatusCode());
+        // B-7：容量不足统一 429（不再用 503 —— 503 留给依赖不可用）
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, error.getStatusCode());
+        assertEquals("SESSION_CAPACITY",
+                ((com.aegis.infrastructure.session.SessionCapacityExceededException) error).code());
+        assertTrue(((com.aegis.infrastructure.session.SessionCapacityExceededException) error)
+                .retryAfterSeconds() > 0);
         assertEquals(1, capacity.activeSessionCount());
     }
 
@@ -408,6 +509,11 @@ class SessionManagerTest {
         }
 
         assertNull(unexpected.get(), "回收与转写并发时只允许 404，不得操作已回收会话");
+        // 收尾：并发结束后会话可能刚好被最后一帧"续活"而没被上一轮回收 —— 这是空闲回收的正常语义
+        // （有活动就不回收）。等过一个 TTL（本用例 TTL=1s）再扫，才能确定性地断言"最终会被回收"。
+        // 原写法直接断言 count==0，依赖线程交错顺序，属于测试自身的时序竞态（实测可复现红）。
+        Thread.sleep(1_100L);
+        capacity.evictIdleSessions();
         assertEquals(0, capacity.activeSessionCount());
     }
 }

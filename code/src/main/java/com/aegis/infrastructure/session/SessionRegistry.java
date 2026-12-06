@@ -66,6 +66,23 @@ public class SessionRegistry {
         });
     }
 
+    /**
+     * 记录降级标记（B-7）
+     *
+     * 落库而不只留在内存：多实例下"这通电话实时覆盖不完整"必须能被别的实例/事后任务看到，
+     * 否则重启后自动补质检的依据就丢了。
+     */
+    @Transactional
+    public void markDegraded(String sessionId, String reason) {
+        if (sessionId == null) {
+            return;
+        }
+        repository.findById(sessionId).ifPresent(entity -> {
+            entity.markDegraded(reason, Instant.now());
+            repository.save(entity);
+        });
+    }
+
     @Transactional
     public void ended(String sessionId, SessionStatus finalStatus) {
         repository.findById(sessionId).ifPresent(entity -> {

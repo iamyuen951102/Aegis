@@ -81,11 +81,21 @@ class AhoCorasickMatcherTest {
 
     @Test
     void regexMetacharactersInPatternsAreLiteral() {
-        List<MatchResult> results = matcherWithoutDeny(List.of(".*", "(pay)")).match("金额.*(pay)");
+        // 归一化（L-1）会丢弃标点，因此 "(pay)" 归一化为 "pay" 后可在连续文本中命中；
+        // 纯符号模式 ".*" 只能命中"全是符号"的文本（ASR 标点本身不可靠，故这是可接受取舍）。
+        List<MatchResult> results = matcherWithoutDeny(List.of("(pay)")).match("金额.*(pay)");
 
-        assertEquals(List.of(".*", "(pay)"), results.stream().map(MatchResult::pattern).toList());
-        assertEquals(2, results.get(0).startPos());
-        assertEquals(4, results.get(1).startPos());
+        assertEquals(List.of("pay"), results.stream().map(MatchResult::pattern).toList());
+        // 偏移精确映射回原文中的实际字符（括号被归一化丢弃，不在命中范围内）
+        assertEquals("pay", results.get(0).snippet("金额.*(pay)"));
+    }
+
+    @Test
+    void symbolOnlyPatternStillMatchesSymbolOnlyText() {
+        List<MatchResult> results = matcherWithoutDeny(List.of(".*")).match(".*");
+
+        assertEquals(1, results.size());
+        assertEquals(".*", results.get(0).pattern());
     }
 
     @Test

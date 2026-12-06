@@ -42,7 +42,9 @@ class OutboxDispatcherTest {
     }
 
     private OutboxDispatcher dispatcher(OutboxPublisher publisher, int maxRetries) {
-        return new OutboxDispatcher(repository, publisher, leaseStore, 50, maxRetries, 60);
+        // 单测注入固定时钟：租约判断的生产实现读数据库时钟（N-1），这里不需要真库
+        return new OutboxDispatcher(repository, publisher, leaseStore, 50, maxRetries, 60,
+                java.time.Instant::now);
     }
 
     private DecisionOutboxEntity persist(String decisionId) {
