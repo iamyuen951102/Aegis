@@ -1,5 +1,6 @@
 package com.aegis.infrastructure.limiter;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -119,11 +120,73 @@ class CallCooldownTest {
         @SuppressWarnings("unchecked")
         ValueOperations<String, String> ops = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(ops);
-        when(ops.setIfAbsent(any(), eq("1"), any(Duration.class))).thenReturn(true);
+        when(ops.setIfAbsent(any(), eq("token-1"), any(Duration.class))).thenReturn(true);
         RedisCooldownStore store = new RedisCooldownStore(redis);
 
-        assertTrue(store.markIfAbsent("cooldown:t1:p", INTERVAL));
-        verify(ops).setIfAbsent("cooldown:t1:p", "1", INTERVAL);
+        assertTrue(store.reserveIfAbsent("cooldown:t1:p", "token-1", INTERVAL));
+        verify(ops).setIfAbsent("cooldown:t1:p", "token-1", INTERVAL);
+    }
+
+    // ---------------------------------------------------------------- F-3 所有权
+
+    @Test
+    void reservationCarriesAnOwnerToken() {
+        CallCooldown cooldown = new CallCooldown(new FakeStore());
+
+        CooldownReservation granted = cooldown.reserveWithToken("t1", "13800000000", INTERVAL);
+
+        assertTrue(granted.allowed());
+        assertTrue(granted.token() != null && !granted.token().isBlank());
+    }
+
+    @Test
+    void wrongTokenCannotReleaseSomeoneElsesReservation() {
+        FakeStore store = new FakeStore();
+        CallCooldown cooldown = new CallCooldown(store);
+        String owner = cooldown.reserveWithToken("t1", "13800000000", INTERVAL).token();
+
+        assertEquals(CallCooldown.ReleaseResult.TOKEN_MISMATCH,
+                cooldown.release("t1", "13800000000", "not-my-token"));
+        assertFalse(cooldown.reserve("t1", "13800000000", INTERVAL), "占位未被他方释放，仍在冷却中");
+
+        assertEquals(CallCooldown.ReleaseResult.RELEASED,
+                cooldown.release("t1", "13800000000", owner));
+        assertTrue(cooldown.reserve("t1", "13800000000", INTERVAL), "所有者释放后应允许重试");
+    }
+
+    @Test
+    void releaseOfMissingReservationIsIdempotentNotForbidden() {
+        CallCooldown cooldown = new CallCooldown(new FakeStore());
+
+        assertEquals(CallCooldown.ReleaseResult.NOT_FOUND,
+                cooldown.release("t1", "13800000000", "any-token"));
+    }
+
+    @Test
+    void releaseWithoutTokenIsMismatch() {
+        CallCooldown cooldown = new CallCooldown(new FakeStore());
+
+        assertEquals(CallCooldown.ReleaseResult.TOKEN_MISMATCH, cooldown.release("t1", "p", null));
+        assertEquals(CallCooldown.ReleaseResult.TOKEN_MISMATCH, cooldown.release("t1", "p", " "));
+    }
+
+    @Test
+    void storageFailureDuringReleaseReportsUnavailable() {
+        FakeStore store = new FakeStore();
+        CallCooldown cooldown = new CallCooldown(store);
+        String token = cooldown.reserveWithToken("t1", "13800000000", INTERVAL).token();
+        store.fail = true;
+
+        assertEquals(CallCooldown.ReleaseResult.UNAVAILABLE, cooldown.release("t1", "13800000000", token));
+    }
+
+    @Test
+    void forceReleaseBypassesOwnershipButIsExplicit() {
+        CallCooldown cooldown = new CallCooldown(new FakeStore());
+        cooldown.reserveWithToken("t1", "13800000000", INTERVAL);
+
+        assertTrue(cooldown.forceRelease("t1", "13800000000"));
+        assertTrue(cooldown.reserve("t1", "13800000000", INTERVAL));
     }
 
     @Test
@@ -138,14 +201,14 @@ class CallCooldownTest {
         assertThrows(IllegalStateException.class, () -> store.markIfAbsent("cooldown:t1:p", INTERVAL));
     }
 
-    /** 内存占位替身：模拟 SET NX EX */
+    /** 内存占位替身：模拟 SET NX EX + 比较删除 */
     private static final class FakeStore implements CooldownStore {
 
-        private final Map<String, Duration> keys = new ConcurrentHashMap<>();
+        private final Map<String, String> keys = new ConcurrentHashMap<>();
         private volatile boolean fail;
 
         @Override
-        public boolean markIfAbsent(String key, Duration ttl) {
+        public boolean reserveIfAbsent(String key, String token, Duration ttl) {
             if (fail) {
                 throw new IllegalStateException("redis down");
             }
@@ -153,8 +216,22 @@ class CallCooldownTest {
                 if (keys.containsKey(key)) {
                     return false;
                 }
-                keys.put(key, ttl);
+                keys.put(key, token);
                 return true;
+            }
+        }
+
+        @Override
+        public boolean releaseIfTokenMatches(String key, String token) {
+            if (fail) {
+                throw new IllegalStateException("redis down");
+            }
+            synchronized (keys) {
+                if (token.equals(keys.get(key))) {
+                    keys.remove(key);
+                    return true;
+                }
+                return false;
             }
         }
 
@@ -164,6 +241,14 @@ class CallCooldownTest {
                 throw new IllegalStateException("redis down");
             }
             keys.remove(key);
+        }
+
+        @Override
+        public boolean exists(String key) {
+            if (fail) {
+                throw new IllegalStateException("redis down");
+            }
+            return keys.containsKey(key);
         }
 
         private void expireAll() {

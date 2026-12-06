@@ -22,6 +22,7 @@ import java.util.List;
  * @param decisionId 决策 ID（ULID）
  * @param decidedAt  判定时间
  * @param ruleVersion 实际使用的规则版本
+ * @param cooldownToken 冷却预约所有权令牌（F-3）：呼叫未发起时凭它释放；未启用/被拦时为 null
  * @param hits       规则命中明细
  */
 public record PrecheckResponse(
@@ -29,6 +30,7 @@ public record PrecheckResponse(
         String decisionId,
         Instant decidedAt,
         String ruleVersion,
+        String cooldownToken,
         List<HitView> hits
 ) {
 
@@ -50,6 +52,10 @@ public record PrecheckResponse(
     }
 
     public static PrecheckResponse from(GateDecision decision) {
+        return from(decision, null);
+    }
+
+    public static PrecheckResponse from(GateDecision decision, String cooldownToken) {
         DecisionResult result = decision.result();
         return new PrecheckResponse(
                 switch (result) {
@@ -61,6 +67,7 @@ public record PrecheckResponse(
                 result.decisionId().value(),
                 result.decidedAt(),
                 decision.ruleVersion(),
+                cooldownToken,
                 decision.hits().stream().map(HitView::from).toList());
     }
 }

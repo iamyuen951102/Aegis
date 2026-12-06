@@ -49,7 +49,7 @@ public class PrecheckController {
                 request.ruleVersion(),
                 request.debtorName(),
                 request.phone());
-        GateDecision decision = precheckService.precheck(command);
-        return PrecheckResponse.from(decision);
+        PrecheckService.PrecheckOutcome outcome = precheckService.precheckWithReservation(command);
+        return PrecheckResponse.from(outcome.decision(), outcome.cooldownToken());
     }
 }

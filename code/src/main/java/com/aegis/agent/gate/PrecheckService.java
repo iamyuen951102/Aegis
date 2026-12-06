@@ -5,6 +5,7 @@ import com.aegis.infrastructure.ledger.LedgerContext;
 import com.aegis.infrastructure.cache.BlacklistCache;
 import com.aegis.infrastructure.cache.BlacklistState;
 import com.aegis.infrastructure.limiter.CallCooldown;
+import com.aegis.infrastructure.limiter.CooldownReservation;
 import com.aegis.infrastructure.limiter.FrequencyDecision;
 import com.aegis.infrastructure.limiter.FrequencyLimiter;
 import com.aegis.infrastructure.limiter.FrequencyRule;
@@ -72,9 +73,21 @@ public class PrecheckService {
     }
 
     public GateDecision precheck(PrecheckCommand command) {
+        return precheckWithReservation(command).decision();
+    }
+
+    /**
+     * 事前闸门判定 + 冷却预约所有权令牌（F-3）
+     *
+     * 冷却占位在判定过程中完成，因此只有这里能拿到 token；调用方把它回传给
+     * {@code DELETE /api/v1/cooldown/{tenantId}}，才能释放**自己这次**预约。
+     * 判定被拦（BLOCK）时不返回 token：此时不应释放占位。
+     */
+    public PrecheckOutcome precheckWithReservation(PrecheckCommand command) {
         long start = System.nanoTime();
+        FrequencyCheck frequency = frequencyCheck(command);
         GateDecision decision = gateAgent.precheck(
-                command, resolveBlacklistState(command), isFrequencyExceeded(command));
+                command, resolveBlacklistState(command), frequency.exceeded());
         long elapsedNanos = System.nanoTime() - start;
         long costMs = elapsedNanos / 1_000_000L;
         metrics.precheck(elapsedNanos, resultCode(decision.result()));
@@ -88,7 +101,30 @@ public class PrecheckService {
                     PrecheckSnapshot.from(command),
                     costMs));
         }
-        return decision;
+        // 被拦时不交出 token：占位应自然过期，而不是提示调用方去“释放”一个被拒的预约
+        String token = decision.result() instanceof com.aegis.domain.decision.Block
+                ? null
+                : frequency.cooldownToken();
+        return new PrecheckOutcome(decision, token);
+    }
+
+    /**
+     * 闸门判定结果 + 可选的冷却预约令牌
+     *
+     * @param decision      判定结论
+     * @param cooldownToken 预约所有权令牌；未启用冷却/被拦/存储不可用时为 null
+     */
+    public record PrecheckOutcome(GateDecision decision, String cooldownToken) {
+
+        public PrecheckOutcome {
+            if (decision == null) {
+                throw new IllegalArgumentException("decision cannot be null");
+            }
+        }
+    }
+
+    /** 频次与冷却的合并结论 */
+    private record FrequencyCheck(boolean exceeded, String cooldownToken) {
     }
 
     /**
@@ -153,7 +189,7 @@ public class PrecheckService {
      * 存储故障时默认**也拦**（fail-closed，`aegis.limiter.precheck.fail-closed-on-error`）：
      * 频次失守直接导致高频骚扰与客诉；如需改成放行，显式置 false。
      */
-    private boolean isFrequencyExceeded(PrecheckCommand command) {
+    private FrequencyCheck frequencyCheck(PrecheckCommand command) {
         PrecheckLimits limits = limitsHolder.current();
         boolean exceeded = false;
         if (frequencyLimiter != null) {
@@ -174,13 +210,20 @@ public class PrecheckService {
             }
         }
         // 同号码最小间隔：与"窗口内次数"是两件事（见 CallCooldown 类注释）
+        String cooldownToken = null;
         if (hasText(command.phone()) && callCooldown != null) {
             CallCooldown cooldown = callCooldown.getIfAvailable();
             if (cooldown != null && limits.phoneMinIntervalMinutes() > 0) {
-                exceeded |= !cooldown.reserve(command.tenantId(), command.phone().trim(), limits.phoneMinInterval());
+                CooldownReservation reservation = cooldown.reserveWithToken(
+                        command.tenantId(), command.phone().trim(), limits.phoneMinInterval());
+                if (reservation.allowed()) {
+                    cooldownToken = reservation.token();
+                } else {
+                    exceeded = true;
+                }
             }
         }
-        return exceeded;
+        return new FrequencyCheck(exceeded, cooldownToken);
     }
 
     /**

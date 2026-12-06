@@ -57,4 +57,24 @@ public class TenantAccessGuard {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "tenant not allowed for this credential");
         }
     }
+
+    /**
+     * 要求 ADMIN 角色（用于绕过所有权的强制操作，如强制释放冷却占位）。
+     *
+     * mode=off（本地/演示）没有认证链路，直接放行；开启后默认拒绝（fail-closed）。
+     *
+     * @throws ResponseStatusException 401 未认证 / 403 角色不足
+     */
+    public void requireAdmin() {
+        if (!properties.enabled()) {
+            return;
+        }
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null || !(authentication.getPrincipal() instanceof ApiKeyPrincipal principal)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "authentication required");
+        }
+        if (!"ADMIN".equalsIgnoreCase(principal.role())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "admin role required");
+        }
+    }
 }

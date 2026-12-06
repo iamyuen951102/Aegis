@@ -210,7 +210,8 @@ class PrecheckServiceTest {
         com.aegis.infrastructure.limiter.CallCooldown cooldown =
                 mock(com.aegis.infrastructure.limiter.CallCooldown.class);
         // 冷却中：不允许本次外呼
-        when(cooldown.reserve(any(), any(), any())).thenReturn(false);
+        when(cooldown.reserveWithToken(any(), any(), any()))
+                .thenReturn(com.aegis.infrastructure.limiter.CooldownReservation.denied());
 
         PrecheckService service = new PrecheckService(gateAgent, ledger, false,
                 com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(null), noLimiter(),
@@ -219,8 +220,28 @@ class PrecheckServiceTest {
         service.precheck(new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, null,
                 "张三", "13800000000"));
         verify(gateAgent).precheck(any(PrecheckCommand.class), any(), org.mockito.ArgumentMatchers.eq(true));
-        verify(cooldown).reserve(org.mockito.ArgumentMatchers.eq("demo"),
+        verify(cooldown).reserveWithToken(org.mockito.ArgumentMatchers.eq("demo"),
                 org.mockito.ArgumentMatchers.eq("13800000000"), any());
+    }
+
+    @Test
+    void grantedCooldownTokenIsReturnedToTheCaller() {
+        when(gateAgent.precheck(any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(new GateDecision(Pass.now(), java.util.List.of(), "2.3.0"));
+        com.aegis.infrastructure.limiter.CallCooldown cooldown =
+                mock(com.aegis.infrastructure.limiter.CallCooldown.class);
+        when(cooldown.reserveWithToken(any(), any(), any()))
+                .thenReturn(com.aegis.infrastructure.limiter.CooldownReservation.granted("token-1"));
+
+        PrecheckService service = new PrecheckService(gateAgent, ledger, false,
+                com.aegis.infrastructure.metrics.AegisMetrics.noop(), provider(null), noLimiter(),
+                new CooldownProvider(cooldown), LIMITS);
+
+        PrecheckService.PrecheckOutcome outcome = service.precheckWithReservation(
+                new PrecheckCommand("demo", "case-1", "agent-1", 10, 0, null, "张三", "13800000000"));
+
+        // 预检必须把预约令牌交回调用方，否则无法释放自己的占位（F-3）
+        org.junit.jupiter.api.Assertions.assertEquals("token-1", outcome.cooldownToken());
     }
 
     @Test
