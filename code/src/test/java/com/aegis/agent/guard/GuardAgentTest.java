@@ -317,6 +317,7 @@ class GuardAgentTest {
                   @ruleId("LOW-PROBE")
                   @severity("LOW")
                   @message("低危提示")
+                  @legalBasis("内部测试依据")
                   @actions("AUDIT_ONLY")
                 when
                   $w: WindowFact(text != null, text matches ".*低危词.*")

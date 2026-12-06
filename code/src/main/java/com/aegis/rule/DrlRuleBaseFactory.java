@@ -33,9 +33,25 @@ public final class DrlRuleBaseFactory {
     }
 
     /**
+     * 一次加载的产物：KieBase + 该批 DRL 的内容哈希（E-3 复现校验用）
+     *
+     * @param kieBase     编译产物
+     * @param contentHash 全部 DRL 按路径排序折叠后的 SHA-256
+     */
+    public record LoadedRuleBase(KieBase kieBase, String contentHash) {
+    }
+
+    /**
      * 从 classpath 模式加载全部 DRL 并编译（如 classpath*:rules/**&#47;*.drl）
      */
     public static KieBase fromClasspath(String locationPattern) {
+        return fromClasspathWithHash(locationPattern).kieBase();
+    }
+
+    /**
+     * 从 classpath 加载全部 DRL，同时返回内容哈希
+     */
+    public static LoadedRuleBase fromClasspathWithHash(String locationPattern) {
         if (locationPattern == null || locationPattern.isBlank()) {
             throw new IllegalArgumentException("locationPattern cannot be blank");
         }
@@ -48,8 +64,12 @@ public final class DrlRuleBaseFactory {
         if (resources.length == 0) {
             throw new IllegalStateException("No DRL rule files found at " + locationPattern);
         }
-        Map<String, byte[]> drls = new LinkedHashMap<>();
-        for (Resource resource : resources) {
+        // 用 TreeMap 保证路径有序：哈希稳定性优先于插入顺序
+        Map<String, byte[]> drls = new java.util.TreeMap<>();
+        Resource[] sorted = java.util.Arrays.copyOf(resources, resources.length);
+        java.util.Arrays.sort(sorted, java.util.Comparator.comparing(Resource::getFilename,
+                java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())));
+        for (Resource resource : sorted) {
             String key = relativeKey(resource);
             if (drls.containsKey(key)) {
                 throw new IllegalStateException("Duplicate DRL resource key '" + key
@@ -61,7 +81,7 @@ public final class DrlRuleBaseFactory {
                 throw new UncheckedIOException("Failed to read DRL resource: " + resource, e);
             }
         }
-        return build(drls);
+        return new LoadedRuleBase(build(drls), RuleContentHash.of(drls));
     }
 
     /**

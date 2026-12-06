@@ -30,6 +30,7 @@ class DrlRuleBaseFactoryTest {
                   @ruleId("%s")
                   @severity("LOW")
                   @message("m")
+                  @legalBasis("内部测试依据")
                   @actions("AUDIT_ONLY")
                 when
                   $f: PrecheckFact(localHour > 21)

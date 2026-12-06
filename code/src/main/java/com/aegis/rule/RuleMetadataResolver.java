@@ -38,7 +38,9 @@ public final class RuleMetadataResolver {
         String ruleId = requireText(meta, META_RULE_ID, droolsRule);
         Severity severity = parseSeverity(requireText(meta, META_SEVERITY, droolsRule), droolsRule);
         String message = requireText(meta, META_MESSAGE, droolsRule);
-        String legalBasis = optionalText(meta, META_LEGAL_BASIS);
+        // K-1：依据（basis）必填。没有法规依据的规则无法解释“为什么拦这句”，
+        // 也无法在申诉/复核时自证；缺它就让启动失败，而不是落到审计里变成空字段。
+        String legalBasis = requireText(meta, META_LEGAL_BASIS, droolsRule);
         List<Action> actions = parseActions( requireText(meta, META_ACTIONS, droolsRule), droolsRule);
 
         return new RuleHit(ruleId, severity, message, legalBasis, actions, snippet);
@@ -72,15 +74,6 @@ public final class RuleMetadataResolver {
                     + ") is missing required metadata @" + key);
         }
         return value.toString().trim();
-    }
-
-    private static String optionalText(Map<String, Object> meta, String key) {
-        Object value = meta.get(key);
-        if (value == null) {
-            return null;
-        }
-        String text = value.toString().trim();
-        return text.isEmpty() ? null : text;
     }
 
     private static Severity parseSeverity(String token, Rule rule) {

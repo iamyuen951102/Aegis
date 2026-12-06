@@ -22,6 +22,7 @@ class RuleBaseCatalogTest {
                   @ruleId("R-001")
                   @severity("LOW")
                   @message("m")
+                  @legalBasis("内部测试依据")
                   @actions("AUDIT_ONLY")
                 when
                   $f: PrecheckFact(localHour > 21)
@@ -97,5 +98,64 @@ class RuleBaseCatalogTest {
         assertThrows(IllegalArgumentException.class, () -> catalog.register(" ", kieBase("aegis.rules.x")));
         assertThrows(NullPointerException.class, () -> catalog.register("2.0", null));
         assertThrows(IllegalArgumentException.class, () -> catalog.require(null));
+    }
+
+    // ---------------------------------------------------------------- E-3 不可变与复现
+
+    private static String hashOf(String content) {
+        return RuleContentHash.ofTexts(Map.of("guard.drl", content));
+    }
+
+    @Test
+    void sameVersionWithDifferentContentIsRejected() {
+        RuleBaseCatalog catalog = new RuleBaseCatalog("1.0", kieBase("aegis.rules.hash1"), hashOf("a"));
+
+        // 同号同内容：允许（幂等重复装配）
+        catalog.register("1.0", kieBase("aegis.rules.hash1"), hashOf("a"));
+
+        RuleContentChangedException e = assertThrows(RuleContentChangedException.class,
+                () -> catalog.register("1.0", kieBase("aegis.rules.hash1"), hashOf("b")));
+        assertEquals("1.0", e.version());
+        // 不可变被阻止后，目录里仍是旧哈希，判定口径不会静默漂移
+        assertEquals(hashOf("a"), catalog.contentHash("1.0").orElseThrow());
+    }
+
+    @Test
+    void newVersionCanCarryNewContent() {
+        RuleBaseCatalog catalog = new RuleBaseCatalog("1.0", kieBase("aegis.rules.v1"), hashOf("a"));
+
+        catalog.register("1.1", kieBase("aegis.rules.v2"), hashOf("b"));
+
+        assertEquals(hashOf("a"), catalog.contentHash("1.0").orElseThrow());
+        assertEquals(hashOf("b"), catalog.contentHash("1.1").orElseThrow());
+    }
+
+    @Test
+    void reproduceVerdictIsThreeState() {
+        RuleBaseCatalog catalog = new RuleBaseCatalog("1.0", kieBase("aegis.rules.repro"), hashOf("a"));
+
+        assertEquals(RuleBaseCatalog.ReproduceVerdict.Status.MATCH,
+                catalog.checkReproducible("1.0", hashOf("a")).status());
+        assertTrue(catalog.checkReproducible("1.0", hashOf("a")).reproducible());
+
+        RuleBaseCatalog.ReproduceVerdict mismatch = catalog.checkReproducible("1.0", hashOf("b"));
+        assertEquals(RuleBaseCatalog.ReproduceVerdict.Status.MISMATCH, mismatch.status());
+        assertFalse(mismatch.reproducible());
+        assertTrue(mismatch.message().contains("无法复现"));
+
+        // 历史数据没有哈希 / 当前未加载该版本：都不静默通过
+        assertEquals(RuleBaseCatalog.ReproduceVerdict.Status.UNKNOWN,
+                catalog.checkReproducible("1.0", null).status());
+        assertEquals(RuleBaseCatalog.ReproduceVerdict.Status.UNKNOWN,
+                catalog.checkReproducible("9.9", hashOf("a")).status());
+    }
+
+    @Test
+    void catalogWithoutHashReportsUnknownNotMatch() {
+        RuleBaseCatalog catalog = new RuleBaseCatalog("1.0", kieBase("aegis.rules.nohash"));
+
+        assertTrue(catalog.contentHash("1.0").isEmpty());
+        assertEquals(RuleBaseCatalog.ReproduceVerdict.Status.UNKNOWN,
+                catalog.checkReproducible("1.0", hashOf("a")).status());
     }
 }

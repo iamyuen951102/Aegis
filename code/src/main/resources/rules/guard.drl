@@ -47,6 +47,7 @@ rule "RT-003 超权限承诺减免"
   @ruleId("RT-003")
   @severity("MEDIUM")
   @message("疑似超权限承诺减免，请注意话术规范")
+  @legalBasis("催收行为禁止性规定（减免需授权，不得擅自承诺）")
   @actions("ALERT,SUGGEST_SCRIPT")
 when
   $w: WindowFact(
@@ -60,6 +61,7 @@ rule "RT-004 侮辱性言语"
   @ruleId("RT-004")
   @severity("MEDIUM")
   @message("检测到不当言语，请保持专业态度")
+  @legalBasis("催收行为禁止性规定（不得侮辱、恐吓债务人）")
   @actions("ALERT,SUGGEST_SCRIPT")
 when
   $w: WindowFact(

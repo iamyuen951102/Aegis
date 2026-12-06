@@ -28,6 +28,7 @@ class RuleExecutionServiceVersionTest {
                   @ruleId("PC-001")
                   @severity("BLOCK")
                   @message("window")
+                  @legalBasis("内部测试依据")
                   @actions("BLOCK")
                 when
                   $f: PrecheckFact(localHour > %d)

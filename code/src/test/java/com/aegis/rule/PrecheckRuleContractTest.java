@@ -2,6 +2,7 @@ package com.aegis.rule;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.aegis.domain.decision.Action;
@@ -143,11 +144,14 @@ class PrecheckRuleContractTest {
     }
 
     @Test
-    void ruleWithoutLegalBasisIsAccepted() {
-        RuleHit hit = service.evaluate(fact(12, 0, BlacklistState.BLOCKED)).get(0);
+    void eachPrecheckRuleCarriesItsLegalBasis() {
+        // K-1（2026-12-06 决策）：依据必填。旧行为允许 @legalBasis 缺失，
+        // 结果是审计里出现"拦了但说不出依据"的规则，申诉/复核时无法自证。
+        RuleHit blocked = service.evaluate(fact(12, 0, BlacklistState.BLOCKED)).get(0);
 
-        assertEquals("PC-003", hit.ruleId());
-        assertEquals(null, hit.legalBasis());
+        assertEquals("PC-003", blocked.ruleId());
+        assertNotNull(blocked.legalBasis(), "禁呼名单规则必须写明依据");
+        assertFalse(blocked.legalBasis().isBlank());
     }
 
     @Test

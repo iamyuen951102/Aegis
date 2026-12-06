@@ -39,6 +39,7 @@ class RuleMetadataValidationTest {
                   @ruleId("V-001")
                   @severity("BLOCK")
                   @message("msg")
+                  @legalBasis("内部测试依据")
                   @actions("BLOCK")
                 """.stripTrailing();
     }
@@ -90,6 +91,17 @@ class RuleMetadataValidationTest {
     }
 
     @Test
+    void rejectsMissingLegalBasis() {
+        // K-1：依据必填。没有法规依据的规则无法解释“为什么拦”，也无法在申诉时自证
+        String drl = rule(validMeta().replace("  @legalBasis(\"内部测试依据\")\n", ""));
+        KieBase kieBase = build(drl);
+
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> new RuleMetadataResolver().validateAll(kieBase));
+        assertTrue(e.getMessage().contains("legalBasis"));
+    }
+
+    @Test
     void rejectsUnknownSeverity() {
         String drl = rule(validMeta().replace("\"BLOCK\")\n  @message", "\"CRITICAL\")\n  @message"));
         KieBase kieBase = build(drl);
@@ -126,6 +138,7 @@ class RuleMetadataValidationTest {
                   @ruleId("DUP-001")
                   @severity("BLOCK")
                   @message("a")
+                  @legalBasis("内部测试依据")
                   @actions("BLOCK")
                 when
                   $f: PrecheckFact(localHour > 21)
@@ -161,6 +174,7 @@ class RuleMetadataValidationTest {
                   @ruleId("T-001")
                   @severity("LOW")
                   @message("m")
+                  @legalBasis("内部测试依据")
                   @actions("AUDIT_ONLY")
                 when
                   $f: PrecheckFact(localHourr > 21)

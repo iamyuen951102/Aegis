@@ -34,6 +34,7 @@ rule "PC-003 禁呼名单"
   @ruleId("PC-003")
   @severity("BLOCK")
   @message("该号码在禁呼名单中（投诉/失联/特殊群体）")
+  @legalBasis("互联网金融逾期债务催收自律公约 第10条（禁呼名单核验）")
   @actions("BLOCK")
 when
   $f: PrecheckFact(blacklistState == BlacklistState.BLOCKED)

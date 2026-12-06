@@ -25,14 +25,21 @@ import org.springframework.context.annotation.Configuration;
 public class DroolsConfig {
 
     /**
-     * 默认加载 classpath:rules/ 下所有 DRL（含子目录）
+     * 默认加载 classpath:rules/ 下所有 DRL（含子目录），**一次编译同时得到内容哈希**
+     *
+     * 只编译一次：哈希与 KieBase 必须来自同一批字节，否则哈希描述的就不是实际生效的规则。
      */
     @Bean
-    public KieBase aegisKieBase(
+    public DrlRuleBaseFactory.LoadedRuleBase aegisLoadedRuleBase(
             @Value("${aegis.rule-engine.drl-location:classpath*:rules/**/*.drl}") String drlLocation) {
-        KieBase kieBase = DrlRuleBaseFactory.fromClasspath(drlLocation);
-        new RuleMetadataResolver().validateAll(kieBase);
-        return kieBase;
+        DrlRuleBaseFactory.LoadedRuleBase loaded = DrlRuleBaseFactory.fromClasspathWithHash(drlLocation);
+        new RuleMetadataResolver().validateAll(loaded.kieBase());
+        return loaded;
+    }
+
+    @Bean
+    public KieBase aegisKieBase(DrlRuleBaseFactory.LoadedRuleBase aegisLoadedRuleBase) {
+        return aegisLoadedRuleBase.kieBase();
     }
 
     @Bean
@@ -42,9 +49,10 @@ public class DroolsConfig {
 
     @Bean
     public RuleBaseCatalog ruleBaseCatalog(
-            KieBase aegisKieBase,
+            DrlRuleBaseFactory.LoadedRuleBase aegisLoadedRuleBase,
             @Value("${aegis.rule-engine.version:2.3.0}") String activeVersion) {
-        return new RuleBaseCatalog(activeVersion, aegisKieBase);
+        return new RuleBaseCatalog(activeVersion, aegisLoadedRuleBase.kieBase(),
+                aegisLoadedRuleBase.contentHash());
     }
 
     @Bean

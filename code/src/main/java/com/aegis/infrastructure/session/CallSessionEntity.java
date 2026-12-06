@@ -42,6 +42,16 @@ public class CallSessionEntity {
     @Column(name = "rule_version", length = 32, nullable = false)
     private String ruleVersion;
 
+    /**
+     * 会话创建时该规则版本的内容哈希（E-3）
+     *
+     * 只有版本号无法证明“当时用的就是这份规则”：同号被热改后版本字符串不变。
+     * 复现时拿它与当前加载的哈希比对，不一致则明确报告无法复现。
+     * 历史行为 null（本字段上线前的数据）。
+     */
+    @Column(name = "rule_content_hash", length = 64)
+    private String ruleContentHash;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", length = 16, nullable = false)
     private SessionStatus status;
@@ -60,14 +70,23 @@ public class CallSessionEntity {
     }
 
     public CallSessionEntity(CallSession session, Instant now) {
+        this(session, now, null);
+    }
+
+    public CallSessionEntity(CallSession session, Instant now, String ruleContentHash) {
         this.sessionId = session.sessionId().value();
         this.tenantId = session.tenantId().value();
         this.caseId = session.caseId().value();
         this.agentId = session.agentId().value();
         this.ruleVersion = session.ruleVersion();
+        this.ruleContentHash = ruleContentHash;
         this.status = session.status();
         this.startedAt = session.startedAt();
         this.updatedAt = now;
+    }
+
+    public String getRuleContentHash() {
+        return ruleContentHash;
     }
 
     public void touch(Instant now) {
@@ -115,4 +134,49 @@ public class CallSessionEntity {
     public Instant getEndedAt() {
         return endedAt;
     }
+
+    public boolean isLegalHold() {
+        return legalHold;
+    }
+
+    public Instant getAnonymizedAt() {
+        return anonymizedAt;
+    }
+
+    public Instant getDeletedAt() {
+        return deletedAt;
+    }
+
+    public void setLegalHold(boolean legalHold) {
+        this.legalHold = legalHold;
+    }
+
+    /**
+     * 匿名化（C-2/C-7）：清除可重识别信息并把时间降精度
+     *
+     * 只去掉手机号是不够的 —— "时间 + 坐席 + 时长"的组合足以重识别到具体通话。
+     */
+    public void anonymize(String pseudonymizedAgentId, Instant truncatedTime, Instant now) {
+        this.agentId = pseudonymizedAgentId;
+        this.startedAt = truncatedTime;
+        this.updatedAt = truncatedTime;
+        this.endedAt = truncatedTime;
+        this.anonymizedAt = now;
+        this.deletedAt = now;
+    }
+    /**
+     * 法律保全（C-6）：争议/申诉/调查中的证据不允许被清理任务删除。
+     * 清理 SQL 一律带 legal_hold = false。
+     */
+    @Column(name = "legal_hold", nullable = false)
+    private boolean legalHold;
+
+    /** 匿名化时间：非空表示个人信息已清除、准标识符已降精度 */
+    @Column(name = "anonymized_at")
+    private Instant anonymizedAt;
+
+    /** 软删除时间：非空表示已从正常查询中排除；超过保留期后物理删除 */
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
+
 }

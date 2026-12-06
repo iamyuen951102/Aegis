@@ -43,6 +43,14 @@ public class DecisionEventEntity {
     @Column(name = "rule_version", length = 32, nullable = false)
     private String ruleVersion;
 
+    /**
+     * 该判定所用规则版本的内容哈希（E-3）
+     *
+     * 复现校验的唯一依据：版本号相同不代表内容相同。历史行为 null。
+     */
+    @Column(name = "rule_content_hash", length = 64)
+    private String ruleContentHash;
+
     @Column(name = "stage", length = 16, nullable = false)
     private String stage;
 
@@ -82,11 +90,20 @@ public class DecisionEventEntity {
                                String ruleVersion, String stage, String result, String severity,
                                String ruleIds, String inputHash, String inputSnapshot, String hitsJson,
                                Integer costMs, Instant occurredAt) {
+        this(decisionId, tenantId, subjectType, subjectId, ruleVersion, null, stage, result, severity,
+                ruleIds, inputHash, inputSnapshot, hitsJson, costMs, occurredAt);
+    }
+
+    public DecisionEventEntity(String decisionId, String tenantId, String subjectType, String subjectId,
+                               String ruleVersion, String ruleContentHash, String stage, String result,
+                               String severity, String ruleIds, String inputHash, String inputSnapshot,
+                               String hitsJson, Integer costMs, Instant occurredAt) {
         this.decisionId = decisionId;
         this.tenantId = tenantId;
         this.subjectType = subjectType;
         this.subjectId = subjectId;
         this.ruleVersion = ruleVersion;
+        this.ruleContentHash = ruleContentHash;
         this.stage = stage;
         this.result = result;
         this.severity = severity;
@@ -116,6 +133,10 @@ public class DecisionEventEntity {
 
     public String getRuleVersion() {
         return ruleVersion;
+    }
+
+    public String getRuleContentHash() {
+        return ruleContentHash;
     }
 
     public String getStage() {
@@ -153,4 +174,49 @@ public class DecisionEventEntity {
     public Instant getOccurredAt() {
         return occurredAt;
     }
+
+    public boolean isLegalHold() {
+        return legalHold;
+    }
+
+    public Instant getAnonymizedAt() {
+        return anonymizedAt;
+    }
+
+    public Instant getDeletedAt() {
+        return deletedAt;
+    }
+
+    public void setLegalHold(boolean legalHold) {
+        this.legalHold = legalHold;
+    }
+
+    /**
+     * 匿名化：主体 ID 改为不可逆伪名，输入快照与命中明细（可能含原文）清空。
+     *
+     * 保留结论、规则号、规则版本与哈希：追责需要"事实"，不需要原文。
+     */
+    public void anonymize(String pseudonymizedSubjectId, Instant truncatedTime, Instant now) {
+        this.subjectId = pseudonymizedSubjectId;
+        this.inputSnapshot = "{}";
+        this.hitsJson = "[]";
+        this.occurredAt = truncatedTime;
+        this.anonymizedAt = now;
+        this.deletedAt = now;
+    }
+    /**
+     * 法律保全（C-6）：争议/申诉/调查中的证据不允许被清理任务删除。
+     * 清理 SQL 一律带 legal_hold = false。
+     */
+    @Column(name = "legal_hold", nullable = false)
+    private boolean legalHold;
+
+    /** 匿名化时间：非空表示个人信息已清除、准标识符已降精度 */
+    @Column(name = "anonymized_at")
+    private Instant anonymizedAt;
+
+    /** 软删除时间：非空表示已从正常查询中排除；超过保留期后物理删除 */
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
+
 }

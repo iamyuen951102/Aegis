@@ -33,6 +33,7 @@ class RuleExecutionServiceNestingTest {
               @ruleId("PROBE-OUTER")
               @severity("LOW")
               @message("outer")
+              @legalBasis("内部测试依据")
               @actions("AUDIT_ONLY")
             when
               $f: NestedProbeFact(trigger == true)
@@ -43,6 +44,7 @@ class RuleExecutionServiceNestingTest {
               @ruleId("PROBE-BOOM")
               @severity("HIGH")
               @message("boom")
+              @legalBasis("内部测试依据")
               @actions("ALERT")
             when
               $f: BoomProbeFact(boom == true)
@@ -53,6 +55,7 @@ class RuleExecutionServiceNestingTest {
               @ruleId("PROBE-PC001")
               @severity("BLOCK")
               @message("hour out of window")
+              @legalBasis("内部测试依据")
               @actions("BLOCK")
             when
               $f: com.aegis.rule.fact.PrecheckFact(localHour > 21)

@@ -2,11 +2,13 @@ package com.aegis.infrastructure.session;
 
 import com.aegis.domain.model.CallSession;
 import com.aegis.domain.model.SessionStatus;
+import com.aegis.rule.RuleBaseCatalog;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -26,19 +28,34 @@ public class SessionRegistry {
 
     private final CallSessionRepository repository;
     private final long idleTtlSeconds;
+    /** 可为 null：只做持久化的轻量装配不提供规则目录，此时哈希字段留空 */
+    private final RuleBaseCatalog ruleBaseCatalog;
 
+    /** 轻量装配（单测）：不写规则内容哈希 */
     public SessionRegistry(CallSessionRepository repository,
                            @Value("${aegis.session.idle-ttl-seconds:3600}") long idleTtlSeconds) {
+        this(repository, idleTtlSeconds, null);
+    }
+
+    @Autowired
+    public SessionRegistry(CallSessionRepository repository,
+                           @Value("${aegis.session.idle-ttl-seconds:3600}") long idleTtlSeconds,
+                           RuleBaseCatalog ruleBaseCatalog) {
         this.repository = Objects.requireNonNull(repository, "repository cannot be null");
         if (idleTtlSeconds < 1) {
             throw new IllegalArgumentException("session idle-ttl-seconds must be positive");
         }
         this.idleTtlSeconds = idleTtlSeconds;
+        this.ruleBaseCatalog = ruleBaseCatalog;
     }
 
     @Transactional
     public void created(CallSession session) {
-        repository.save(new CallSessionEntity(session, Instant.now()));
+        // 固化规则内容哈希（E-3）：版本号字符串不够，同版本号被热改内容后字符串不变
+        String contentHash = ruleBaseCatalog == null
+                ? null
+                : ruleBaseCatalog.contentHash(session.ruleVersion()).orElse(null);
+        repository.save(new CallSessionEntity(session, Instant.now(), contentHash));
     }
 
     @Transactional

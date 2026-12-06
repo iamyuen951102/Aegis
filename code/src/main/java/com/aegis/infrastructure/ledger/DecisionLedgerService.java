@@ -8,6 +8,7 @@ import com.aegis.domain.decision.Pass;
 import com.aegis.domain.decision.RuleHit;
 import com.aegis.domain.decision.Severity;
 import com.aegis.domain.decision.Warn;
+import com.aegis.rule.RuleBaseCatalog;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -48,15 +49,31 @@ public class DecisionLedgerService {
     private final ObjectMapper json;
     private final ObjectMapper canonicalJson;
     private final TransactionTemplate writeTransaction;
+    /** 可为 null：轻量装配（单测）不提供规则目录，此时不写内容哈希 */
+    private final RuleBaseCatalog ruleBaseCatalog;
 
     public DecisionLedgerService(
             DecisionEventRepository eventRepository,
             DecisionOutboxRepository outboxRepository,
             ObjectMapper json,
             PlatformTransactionManager transactionManager) {
+        this(eventRepository, outboxRepository, json, transactionManager, null);
+    }
+
+    /**
+     * @param ruleBaseCatalog 用于取“本次判定所用规则版本的内容哈希”（E-3），可为 null
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public DecisionLedgerService(
+            DecisionEventRepository eventRepository,
+            DecisionOutboxRepository outboxRepository,
+            ObjectMapper json,
+            PlatformTransactionManager transactionManager,
+            RuleBaseCatalog ruleBaseCatalog) {
         this.eventRepository = eventRepository;
         this.outboxRepository = outboxRepository;
         this.json = json;
+        this.ruleBaseCatalog = ruleBaseCatalog;
         this.writeTransaction = new TransactionTemplate(transactionManager);
         this.writeTransaction.setPropagationBehavior(TransactionTemplate.PROPAGATION_REQUIRES_NEW);
         // 哈希必须稳定：键排序 + 属性排序，避免同一输入因字段顺序不同得到不同 hash
@@ -101,6 +118,7 @@ public class DecisionLedgerService {
                 context.subjectType(),
                 context.subjectId(),
                 decision.ruleVersion(),
+                contentHashOf(decision.ruleVersion()),
                 context.stage(),
                 resultCode(decision.result()),
                 highestSeverity(decision.hits()),
@@ -113,6 +131,13 @@ public class DecisionLedgerService {
 
         outboxRepository.save(new DecisionOutboxEntity(
                 decisionId, outboxPayload(decision, context), Instant.now()));
+    }
+
+    /**
+     * 本次判定所用规则版本的内容哈希（E-3）；没有规则目录或该版本未算哈希时返回 null
+     */
+    private String contentHashOf(String ruleVersion) {
+        return ruleBaseCatalog == null ? null : ruleBaseCatalog.contentHash(ruleVersion).orElse(null);
     }
 
     /**

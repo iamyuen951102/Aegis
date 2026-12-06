@@ -335,6 +335,38 @@ Aegis/
 - 规则语义由 `QualityRuleContractTest` / `PrecheckRuleContractTest` 用边界用例钉死
   （如质检时长恰好 30 秒不触发 QA-003）。
 
+#### 规则元数据与严重度口径（K-1 / K-2）
+
+每条规则必须在 DRL 里声明四项审计元数据，**加载期强校验**，缺一项即启动失败：
+
+| 注解 | 含义 | 校验 |
+| --- | --- | --- |
+| `@ruleId` | 规则号（全局唯一） | 非空 + 不重复 |
+| `@legalBasis` | 法规/制度依据（即 basis） | **必填**，空值拒绝加载 |
+| `@severity` | 严重度 | 必须是已知枚举值 |
+| `@actions` | 处置动作 | 非空、枚举合法 |
+
+严重度决定默认处置（误拦/漏拦取舍，见 `doc/决策清单.md` K-2）：
+
+| 严重度 | 默认处置 | 含义 |
+| --- | --- | --- |
+| `HIGH` / `BLOCK` | 阻断 | 高危规则，边界 case 宁可误拦 |
+| `MEDIUM` | 告警 + 待复核 | 提示坐席/转人工 |
+| `LOW` | 仅留痕 | 审计记录，不打断通话 |
+
+> `@legalBasis` 必填的理由：没有依据的规则解释不了"为什么拦这句"，也无法在申诉/复核时自证。
+> 现有规则的 `@legalBasis` 为**类别级表述**（如"催收行为禁止性规定"），接入真实业务前需法务对齐到具体条款号。
+
+#### 规则内容哈希与可复现（E-3）
+
+规则版本号是人写的字符串，同号内容被热改后版本号不变，判定口径却已经变了。
+因此加载时对全部 DRL 按路径排序折叠计算 **SHA-256**，并随判定一起留痕
+（`call_session.rule_content_hash` / `decision_event.rule_content_hash`）：
+
+- 同版本号重复注册且哈希不同 -> `RuleContentChangedException`，启动/热更新失败（**版本不可变**）；
+- 复现时用 `RuleBaseCatalog#checkReproducible(version, recordedHash)` 三态判定：
+  `MATCH` 可复现 / `MISMATCH` 规则包已变更（明确报"无法复现"）/ `UNKNOWN` 缺信息。
+
 示例（事前闸门禁呼时段）：
 
 ```java

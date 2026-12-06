@@ -28,6 +28,7 @@ class GateAgentTest {
                   @ruleId("PC-001")
                   @severity("BLOCK")
                   @message("strict window")
+                  @legalBasis("内部测试依据")
                   @actions("BLOCK")
                 when
                   $f: PrecheckFact(localHour > 20)
@@ -119,6 +120,7 @@ class GateAgentTest {
                   @ruleId("PC-NOTE")
                   @severity("MEDIUM")
                   @message("提示：非阻断风险")
+                  @legalBasis("内部测试依据")
                   @actions("AUDIT_ONLY")
                 when
                   $f: PrecheckFact(localHour > 21)
